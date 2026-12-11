@@ -9,13 +9,13 @@
 
 class PrefixTree {
 private:
-    TrieNode *root;
+    TrieNode root;
 public:
     PrefixTree();
     //actions
-    void insert(std::string word);
-    bool search(std::string word);
-    bool starts_with(std::string word);
+    void insert(const std::string& word);
+    bool search(const std::string& word) const;
+    bool starts_with(const std::string& word) const;
 };
 
 

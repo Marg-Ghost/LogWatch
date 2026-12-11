@@ -21,9 +21,10 @@ app.mount("/web", StaticFiles(directory=str(WEBDIR), html=True), name="web")
 #################################
 # DB anbindung
 ################################
-from data.get_data import Database
-COMMON_DOCKER = Database(str(ROOT / "data" / "Docker.db"), "database_deamon")
-ERROR_DOCKER = Database(str(ROOT / "data" / "Docker.db"), "database_deamon_errors")
+from data.get_data import Database, get_database_path
+DATABASE_PATH = get_database_path()
+COMMON_DOCKER = Database(str(DATABASE_PATH), "database_deamon")
+ERROR_DOCKER = Database(str(DATABASE_PATH), "database_deamon_errors")
 
 #########################################################
 #Frontend
@@ -72,20 +73,25 @@ def set_all_servers():
 ############################################################
 
 #cpp Befahlsaufrufe
-app.get("/server_status/basic/reqeust_type_1")
-async def reqeust_type_1():
+@app.get("/server_status/basic/reqeust_type_1")
+@app.post("/server_status/basic/request_type_1")
+async def request_type_1():
     from check_client import reqeust_type_1
-    reqeust_type_1()
-    return
+    results = reqeust_type_1()
+    if any(not result.get("ok") for result in results):
+        raise HTTPException(status_code=502, detail={"results": results})
+    return {"results": results}
 
-# app.get("/server_status/settings/refresh_total_server")
-def check_all_server():
+@app.api_route("/server_status/basic/request_type_2", methods=["GET", "POST"])
+async def request_type_2():
     from check_client import reqeust_type_2
-    reqeust_type_2()
-    return
+    result = reqeust_type_2()
+    if not result.get("ok"):
+        raise HTTPException(status_code=502, detail=result)
+    return result
 
 #cpp Answers
-app.post("/server_status/basic/answer_type_1{id,return_code}")
+@app.post("/server_status/basic/answer_type_1/{id}/{return_code}")
 async def answer_type_1(id: int, return_code: int):
     id = html.escape(str(id))
     return_code = html.escape(str(return_code))
@@ -100,15 +106,17 @@ async def answer_type_1(id: int, return_code: int):
     return {"id": id,"solution": solution}
 
 
-app.post("/server_satus/basic/settings/get_total_server{return_code}")
-async def answer_type2(return_code: int) -> None:
+@app.post("/server_status/basic/settings/get_total_server/{return_code}")
+async def answer_type2(return_code: int) -> dict:
     return_code = int(html.escape(str(return_code)))
     match(return_code):
         case 0: 
             return {"status": "no_changes"}
         case 1:
             names = set_all_servers()
-            return {"status", names}
+            return {"status": "updated", "names": names}
+        case _:
+            raise HTTPException(status_code=400, detail="Unknown inventory result code")
 
 
 

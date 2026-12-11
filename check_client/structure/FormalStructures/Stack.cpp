@@ -3,68 +3,61 @@
 //
 
 #include "Stack.h"
-#include "../logic/Stack.h"
 
-#include "Item.h"
-#include "../../../../../../../Program Files/JetBrains/CLion 2026.1/bin/mingw/x86_64-w64-mingw32/include/stddef.h"
+#include <cstddef>
+#include <stdexcept>
+#include <utility>
 
-Stack::Stack(int size) {
-    this->max_size = size;
-    this->top = NULL;
+Stack::Stack(int size) : max_size(0) {
+    set_max_size(size);
 }
 
+Item Stack::get_top() {
+    if (items.empty()) {
+        throw std::out_of_range("Cannot get the top of an empty stack");
+    }
+    return items.back();
+}
 
-void Stack::push(Item item) {
-    Item temp;
-    if (top == NULL) {
-        temp = this->top;
-        item.set_next(temp);
+void Stack::set_max_size(int max_size) {
+    if (max_size < 0) {
+        throw std::invalid_argument("Stack capacity cannot be negative");
     }
-    this->top = item;
-    this->size++;
-    if (full()){
-        pop();
-    }
+    this->max_size = static_cast<std::size_t>(max_size);
+    clean();
 }
 
 Item Stack::pop() {
-    if (top == NULL) {
+    if (items.empty()) {
+        throw std::out_of_range("Cannot pop an empty stack");
+    }
+    Item item = items.back();
+    items.pop_back();
+    return item;
+}
+
+void Stack::push(Item item) {
+    if (max_size == 0) {
         return;
     }
-    Item temp = top;
-    top = top->get_next();
-    this->size--;
-    std::cout << "Cleared now :" + this->size + "| in Stack";
-    return temp;
+    items.push_back(std::move(item));
+    clean();
 }
-
-//helper
 
 bool Stack::full() {
-    if ( size > max_size +1 ) {
-        std::cout << "Stack Overflow";
-        Stack::clean();
-        return false;
-    }
-    if (size > max_size) {
-        return true;
-    }else{
-        return false;
+    return items.size() >= max_size;
+}
+
+void Stack::clean() {
+    if (items.size() > max_size) {
+        items.erase(items.begin(), items.begin() + static_cast<std::ptrdiff_t>(items.size() - max_size));
     }
 }
-bool Stack::clean() {
-    while (size > max_size) {
-        pop();
-    }
-    std::cout << "Stack cleard now Items :" + this->size + "| in Stack";
+
+bool Stack::empty() {
+    return items.empty();
 }
-//getter && setter
-void set_max_size(int max_size) {
-    this->max_size = max_size;
-}
-bool Stack::is_empty() {
-    if (top == NULL) {
-        return true;
-    }
-    return false;
+
+std::size_t Stack::size() const {
+    return items.size();
 }

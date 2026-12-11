@@ -1,150 +1,205 @@
-//
 // Created by Admin on 09.11.2026.
-//
 
-//external
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <netdb.h>
-#include <cstdint>
-//internal
 #include "ServerPort.h"
-#include "../ServerPort.h"
 
-ServerPort::ServerPort(int port) {
-    /*
-    * Dear Reader pls excuse the many explainations in this code but this is my first time
-    * dealing with raw sockets in C++, so I'm kinda still figuring it out...
-    * btw thx Beej's Guide to Network Programming couldn't have done it without you
-    */
-    this->port = port;
-    int status;
-    struct addrinfo hints; // hints als Settings -> Übertragen dann auch servinfo
-    struct addrinfo *servinfo; // quasi Briefkasten | verkettete Liste mit möglichen Adressen
-    memset(&hints, 0, sizeof(hints)); // certifiyes structure is empty
-    hints.ai_family = AF_UNSPEC; // don't care IPv4 or IPv6 hints.
-    hints.ai_socktype = SOCK_STREAM; // TCP stream sockets hints.
-    hints.ai_flags = AI_PASSIVE; // Ich bin ein Server, nimm meine eigene Adresse. -> NULL
+#include <arpa/inet.h>
+#include <cerrno>
+#include <cctype>
+#include <cstring>
+#include <limits>
+#include <regex>
+#include <stdexcept>
+#include <string>
+#include <system_error>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
 
-    /*Whats: getaddrinfo? :
-     * | takes | a human-readable address (like "[www.example.com](https://www.example.com)" && Port
-     *======================================================================================================
-     * status = getaddrinfo(NULL, "3490", &hints, &servinfo);
-     * //  ^                                          ^
-     * //  Rückgabewert (return)              Out-Parameter
-     * | 1.returns (via. Out-Parameter) | a linked list of structured address data : {IP4, IP6}
-     *               Out-Parameter (ein Zeiger auf einen Zeiger, struct addrinfo **res). Hier schreibt getaddrinfo das eigentliche Ergebnis rein.
-     * | 2.returns | int a status Code zum Testen nach init error
-     */
+namespace {
+constexpr std::size_t max_request_size = 4096;
 
-     /*1.Parameter:
-     *  1. NULL || DNS-Adresse
-     *  2. Port
-     *  3. Settings_data
-     *  4. Aufzufüllender Kasten
-     */
-    status = getaddrinfo(NULL, this->port.aschar() , &hints, &servinfo);
-    if (status != 0) {
-        fprintf (stderr, "getaddrinfo error: %s\n", gai_strerror(status) ) ;
-        exit(1);
+std::string escape_json(const std::string& value) {
+    std::string escaped;
+    for (char character : value) {
+        switch (character) {
+            case '"': escaped += "\\\""; break;
+            case '\\': escaped += "\\\\"; break;
+            case '\n': escaped += "\\n"; break;
+            case '\r': escaped += "\\r"; break;
+            case '\t': escaped += "\\t"; break;
+            default:
+                if (static_cast<unsigned char>(character) < 0x20) {
+                    escaped += ' ';
+                } else {
+                    escaped += character;
+                }
+        }
+    }
+    return escaped;
+}
+}
+
+ServerPort::ServerPort(int port) : socket_fd(-1), client_fd(-1), port(port), request_type(0) {
+    if (port < 0 || port > std::numeric_limits<uint16_t>::max()) {
+        throw std::invalid_argument("TCP port must be between 0 and 65535");
     }
 
-    this->socket_fd = socket(servinfo->ai_family, servinfo->ai_socktype, servinfo->ai_protocol);
-    // all return vals fpr socket_fd are diff. types exept "-1" is an Error
-    if (socket_fd == -1) {
-        perror("Error | socket");
-        exit(1);
+    socket_fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (socket_fd < 0) {
+        throw std::system_error(errno, std::generic_category(), "Could not create TCP server socket");
     }
 
-    if (bind(socket_fd, servinfo->ai_addr, servinfo->ai_addrlen) == -1) {
-        perror("Error | bind");
-        exit(1);
+    int reuse_address = 1;
+    if (setsockopt(socket_fd, SOL_SOCKET, SO_REUSEADDR, &reuse_address, sizeof(reuse_address)) < 0) {
+        const int error = errno;
+        close(socket_fd);
+        socket_fd = -1;
+        throw std::system_error(error, std::generic_category(), "Could not configure TCP server socket");
     }
-    freeaddrinfo(servinfo);
+
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = htons(static_cast<uint16_t>(port));
+    if (bind(socket_fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) < 0 || listen(socket_fd, 16) < 0) {
+        const int error = errno;
+        close(socket_fd);
+        socket_fd = -1;
+        throw std::system_error(error, std::generic_category(), "Could not bind or listen on TCP port");
+    }
+
+    socklen_t address_size = sizeof(address);
+    if (getsockname(socket_fd, reinterpret_cast<sockaddr*>(&address), &address_size) < 0) {
+        const int error = errno;
+        close(socket_fd);
+        socket_fd = -1;
+        throw std::system_error(error, std::generic_category(), "Could not determine bound TCP port");
+    }
+    this->port = ntohs(address.sin_port);
 }
 
 int ServerPort::Listener() {
-    int extracted_id = 0;
-    int extracted_type = 0;
+    buffer.clear();
+    request_type = 0;
+    do {
+        client_fd = accept(socket_fd, nullptr, nullptr);
+    } while (client_fd < 0 && errno == EINTR);
+    if (client_fd < 0) {
+        throw std::system_error(errno, std::generic_category(), "Could not accept TCP connection");
+    }
+    const timeval receive_timeout{10, 0};
+    setsockopt(client_fd, SOL_SOCKET, SO_RCVTIMEO, &receive_timeout, sizeof(receive_timeout));
 
-    // 1. ID extrahieren
-    size_t id_pos = raw.find("\"id\"");
-    if (id_pos != std::string::npos) {
-        size_t colon_pos = raw.find(":", id_pos);
-        size_t end_pos = raw.find_first_of(",}", colon_pos);
-        if (colon_pos != std::string::npos && end_pos != std::string::npos) {
-            std::string val = raw.substr(colon_pos + 1, end_pos - colon_pos - 1);
-            extracted_id = val;
+    std::string raw;
+    bool line_complete = false;
+    while (!line_complete) {
+        char input[1024];
+        const ssize_t received = recv(client_fd, input, sizeof(input), 0);
+        if (received < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            respond(false, 0, "Could not read request");
+            return -1;
+        }
+        if (received == 0) {
+            break;
+        }
+        for (ssize_t index = 0; index < received; ++index) {
+            if (input[index] == '\n') {
+                line_complete = true;
+                for (ssize_t trailing = index + 1; trailing < received; ++trailing) {
+                    if (!std::isspace(static_cast<unsigned char>(input[trailing]))) {
+                        respond(false, 0, "Only one JSON request is allowed per connection");
+                        return -1;
+                    }
+                }
+                break;
+            }
+            raw.push_back(input[index]);
+            if (raw.size() > max_request_size) {
+                respond(false, 0, "Request is too large");
+                return -1;
+            }
         }
     }
 
-    // 2. Type extrahieren
-    size_t type_pos = raw.find("\"type\"");
-    if (type_pos != std::string::npos) {
-        size_t colon_pos = raw.find(":", type_pos);
-        size_t end_pos = raw.find_first_of(",}", colon_pos);
-        if (colon_pos != std::string::npos && end_pos != std::string::npos) {
-            std::string val = raw.substr(colon_pos + 1, end_pos - colon_pos - 1);
-            extracted_type = std::stoi(val); // stoi : str -> int
-        }
+    if (!raw.empty() && raw.back() == '\r') {
+        raw.pop_back();
+    }
+    static const std::regex request_pattern(
+        R"request(^\s*\{\s*"id"\s*:\s*(?:"([0-9]+)"|([0-9]+))\s*,\s*"type"\s*:\s*([0-9]+)\s*\}\s*$)request");
+    std::smatch match;
+    if (!std::regex_match(raw, match, request_pattern)) {
+        respond(false, 0, "Invalid JSON request; expected numeric id and type fields");
+        return -1;
     }
 
-    std::cout << "[C++] Empfangen - ID: " << extracted_id << ", Type: " << extracted_type << std::endl;
-    this->buffer = extracted_id;
-    return extracted_type;
+    buffer = match[1].matched ? match[1].str() : match[2].str();
+    try {
+        const long long id = std::stoll(buffer);
+        request_type = std::stoi(match[3].str());
+        if ((request_type != 1 && request_type != 2) || (request_type == 1 && id <= 0) ||
+            (request_type == 2 && id != 0)) {
+            respond(false, 0, "Unsupported request type or id");
+            return -1;
+        }
+    } catch (const std::exception&) {
+        respond(false, 0, "Request id or type is out of range");
+        return -1;
+    }
+    return request_type;
+}
+
+void ServerPort::respond(bool success, int return_code, const std::string& error) {
+    if (client_fd < 0) {
+        return;
+    }
+
+    std::string response = "{\"ok\":" + std::string(success ? "true" : "false") + ",\"id\":";
+    if (buffer.empty()) {
+        response += "null,\"type\":null";
+    } else {
+        response += buffer + ",\"type\":" + std::to_string(request_type);
+    }
+    if (success) {
+        response += ",\"return_code\":" + std::to_string(return_code);
+    } else {
+        response += ",\"error\":\"" + escape_json(error) + "\"";
+    }
+    response += "}\n";
+
+    std::size_t sent = 0;
+    while (sent < response.size()) {
+        const ssize_t result = send(client_fd, response.data() + sent, response.size() - sent, MSG_NOSIGNAL);
+        if (result < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        if (result == 0) {
+            break;
+        }
+        sent += static_cast<std::size_t>(result);
+    }
+    close(client_fd);
+    client_fd = -1;
 }
 
 ServerPort::~ServerPort() {
-    close(this->socket_fd);
+    if (client_fd >= 0) {
+        close(client_fd);
+    }
+    if (socket_fd >= 0) {
+        close(socket_fd);
+    }
 }
 
-void ServerPort::back_to_original_controller(int opp_type, int back_to_server) {
-    std::string url = "/server_status/basic/answer_type_" + std::to_string(opp_type) + "/" + std::to_string(back_to_server);
-    std::string host = "127.0.0.1";
-    std::string outer_port = "9000";
-    struct addrinfo hints{}, *servinfo;
-    hints.ai_family = AF_UNSPEC;     // IPv4 oder IPv6 egal
-    hints.ai_socktype = SOCK_STREAM; // TCP Strea m
-
-    // Wichtig: KEIN AI_PASSIVE, weil wir hier als Client rausfunken!
-    int status = getaddrinfo("127.0.0.1", "9000", &hints, &servinfo);
-    if (status != 0) {
-        std::cerr << "[C++] getaddrinfo Fehler: " << gai_strerror(status) << std::endl;
-        return;
-    }
-    int sock = socket(servinfo->ai_family, servinfo->ai_socktype, servinfo->ai_protocol);
-    if (sock < 0) {
-        freeaddrinfo(servinfo);
-        return;
-    }
-    if (connect(sock, servinfo->ai_addr, servinfo->ai_addrlen) < 0) {
-        std::cerr << "[C++] Verbindung zum FastAPI-Controller fehlgeschlagen!" << std::endl;
-        close(sock);
-        freeaddrinfo(servinfo);
-        return;
-    }
-
-    freeaddrinfo(servinfo); // Briefkasten dings ->  wieder aufräumen
-    /*
-     * Falls mal jemand aus sienen HTB-lessons kommt und socket Programmierung mit curl verwechselt: <- aka ich selbst
-    * Das -X (bzw. --request) ist nur eine Kommandozeilen-Option von curl – kein Teil des HTTP-Protokolls selbst!
-    * Wenn du im Terminal curl -X POST [http://127.0.0.1:8000/](http://127.0.0.1:8000/)... eintippst, sagt das -X POST dem curl-Programm lediglich:
-    * "Schreibe ganz oben in die allererste Zeile des rohen HTTP-Pakets das Wort POST statt GET."
-    *
-    * Da du in C++ mit Sockets auf der rohen Protokoll-Ebene arbeitest, schreibst du genau diese erste Zeile (die sogenannte Request-Line) selbst
-     */
-    //Minimalen HTTP POST Request abfeuern
-    std::string http_request =
-        "POST " + url + " HTTP/1.1\r\n"
-        "Host: " + host + ":" + std::to_string(port) + "\r\n"
-        "Content-Length: 0\r\n"
-        "Connection: close\r\n\r\n";
-
-    send(sock, http_request.c_str(), http_request.size(), 0);
-    close(sock);
+const std::string& ServerPort::get_buffer() const {
+    return buffer;
 }
 
-//getter && setter
-std::string ServerPort::get_buffer() {
-        return this->buffer;
+int ServerPort::get_port() const {
+    return port;
 }

@@ -1,8 +1,9 @@
 //external
+#include <algorithm>
 #include <iostream>
-#include<fstream>
-#include <iostream>
+#include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 //internal
 #include "structure/API/Database.h"
@@ -12,134 +13,72 @@
 #include "structure/FormalStructures/Item.h"
 #include "structure/API/ServerPort.h"
 
-std::vector<std::string> get_container_names();
-float get_error_eval_on_container(std::string docker_name, DockerSystem docker);
+namespace {
+struct ErrorAnalysis {
+    std::unordered_map<int, std::string> messages;
+    int return_code;
+};
 
+ErrorAnalysis analyze_logs(DockerSystem& docker) {
+    ErrorDetector detector;
+    std::vector<std::string> newest_first;
+    Stack& log_stack = docker.get_stack();
+    while (!log_stack.empty()) {
+        std::string line = log_stack.pop().get_data();
+        detector.detect_string(line);
+        newest_first.push_back(std::move(line));
+    }
+
+    const float probability = detector.get_probability();
+    std::size_t message_count = 0;
+    if (probability >= 0.8F) {
+        message_count = 10;
+    } else if (probability >= 0.5F) {
+        message_count = 5;
+    } else if (probability >= 0.3F) {
+        message_count = 3;
+    }
+
+    message_count = std::min(message_count, newest_first.size());
+    std::unordered_map<int, std::string> messages;
+    for (std::size_t index = 0; index < message_count; ++index) {
+        messages.emplace(static_cast<int>(index + 1), newest_first[index]);
+    }
+    return {std::move(messages), message_count == 0 ? 0 : 1};
+}
+}
 
 int main() {
-    std::cout<<"Init | cpp-Server Deamon"<<std::endl;
-    ServerPort server = ServerPort(9876);
-    Database database = Database("../data/Docker.db", "docker_deamons");
-    while (true) {
-        //Reqeust to server from server
-        int opp_type = server.Listener();
-        std::string id = server.get_buffer();
+    try {
+        std::cout << "Init | cpp-Server Deamon" << std::endl;
+        ServerPort server(9876);
+        Database database(Database::configured_database_path(), "database_deamon");
+        while (true) {
+            const int request_type = server.Listener();
+            if (request_type < 0) {
+                continue;
+            }
 
-        /*
-         * 1 = handels one Checkup of one Docker Container and sents back the result
-         */
-        int back_to_server = 0; //every type sends it's type with an according error code back
-
-        switch (opp_type) {
-            /*
-             * Hier wird über die Reqeust Typen aus -> Server_to_Docker.md entschieden
-             * somit docht #1-Type ist hier case 1
-             * ...
-             */
-            case 1: {
-                //json mit der DB vergleichen ID -> In Docker
-                std::string docker_name = database.get_name_from_id(id);
-                //get error probability
-                //Error-Detector for server
-                DockerSystem docker = DockerSystem(docker_name);
-                docker.fill_stack_with_log();
-                float error_probability = get_error_eval_on_container(docker_name, docker);
-
-                int number_message = 0;
-                if (error_probability < 0.3) {
-                    docker.crop_stack(0);
-                    number_message = 0;
-                    back_to_server = 0;
-                }else if (error_probability < 0.5) {
-                    docker.crop_stack(3);
-                    number_message = 3;
-                    back_to_server = 1;
-                }else if (error_probability < 0.8) {
-                    docker.crop_stack(5);
-                    number_message = 5;
-                    back_to_server = 1;
-                }else if (error_probability >= 0.8) {
-                    docker.crop_stack(10);
-                    number_message = 10;
-                    back_to_server = 1;
+            try {
+                if (request_type == 1) {
+                    const std::string id = server.get_buffer();
+                    const std::string docker_name = database.get_name_from_id(id);
+                    DockerSystem docker(docker_name);
+                    docker.fill_stack_with_log();
+                    ErrorAnalysis analysis = analyze_logs(docker);
+                    database.save_error_entry(id, analysis.messages);
+                    server.respond(true, analysis.return_code);
+                } else if (request_type == 2) {
+                    database.save_docker_name(DockerSystem::get_container_names());
+                    server.respond(true, 0);
                 }
-
-                 //if error vorhanden wird er in der DB gespeichert, stack übergabe
-                std::unordered_map<int, std::string> errors;
-                for (int i=number_message; i != 0; i--) {
-                    errors[number_message] = docker.get_stack().pop().get_data();
-                }
-                // in errors kommt dann noch der str rein!
-                //return to http server python
-                database.save_error_entry(id, errors);
-                server.back_to_original_controller(opp_type, back_to_server);
-                break;
-            }
-            case 2: {
-                std::vector<std::string> docker_deamon = get_container_names();
-                //database
-                database.save_docker_name(docker_deamon);
-                server.back_to_original_controller(opp_type, 0);
-                break;
+            } catch (const std::exception& error) {
+                std::cerr << "[C++] Request failed: " << error.what() << std::endl;
+                server.respond(false, 0, error.what());
             }
         }
+    } catch (const std::exception& error) {
+        std::cerr << "[C++] Fatal error: " << error.what() << std::endl;
+        return 1;
     }
-}
-float get_error_eval_on_container(std::string docker_name, DockerSystem docker) {
-        ErrorDetector detector;
-    int probability_eval = detector.detect_string(docker.get_stack().pop().get_data());
-    float error_probability = 0.0;
-    switch (probability_eval) {
-        case -1:
-            std::cout<<"ErrorDetector | Error couldn't evaluate Probability"<<std::endl;
-            break;
-        case 0 && 2:
-            error_probability = detector.get_probability();
-            break;
-        case 1:
-            while (docker.get_stack().empty() != true || detector.get_probability() < 1.0) {
-                detector.detect_string(docker.get_stack().pop().get_data());
-            }
-            //just as a safe case
-            if (detector.get_probability() < 1.0) {
-                error_probability = detector.get_probability();
-            }else {
-                error_probability = 1.0;
-            }
-            break;
-    }
-    return error_probability;
-}
-
-std::vector<std::string> get_container_names() {
-    std::vector<std::string> docker_deamon;
-    int dd_len = 0;
-    std::system("../get_logs/get_container.sh");
-    std::ifstream conainer_list("../get_logs/container_list");
-    if (!conainer_list.is_open()) {
-        std::cout << "[Error] : couldn't open the file";
-    }
-
-    std::string line;
-    while (std::getline(conainer_list, line)) {
-        if (dd_len == 0) {
-            continue;
-        }
-        std::vector<std::string> parts;
-        std::string temp;
-        //Structure ist : CONTAINER ID   IMAGE
-        // somit brauchen wir nur solange zu iteriren bis IMAGE auftaucht
-        for (int i = 0; i < 1; i++) {
-            temp += line[i];
-            if (line[i] == ' ') {
-                parts.push_back(temp);
-                temp = "";
-            }
-        }
-        docker_deamon[dd_len] = parts[1];
-        dd_len++;
-    }
-
-    conainer_list.close();
-    return docker_deamon;
 }

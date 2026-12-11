@@ -12,25 +12,28 @@
  */
 
 #include <cstdint>
+#include <string>
 
 class ServerPort {
 private:
     // status val
     int socket_fd;
+    int client_fd;
     //custom val
     int port;
-    std::string buffer;   // sammelt angekommene Bytes
+    int request_type;
+    std::string buffer;
 
 public:
     ServerPort(int port);
     ~ServerPort();
 
-    uint8_t Listener();
-    void send_request();
-    void back_to_original_controller(int opp_type, int back_to_server);
+    int Listener();
+    void respond(bool success, int return_code = 0, const std::string& error = {});
 
     //getter && setter
-    std::string get_buffer();
+    const std::string& get_buffer() const;
+    int get_port() const;
 };
 
 

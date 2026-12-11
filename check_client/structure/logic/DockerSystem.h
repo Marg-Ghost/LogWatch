@@ -7,20 +7,24 @@
 
 #include "../FormalStructures/Stack.h"
 
+#include <string>
+#include <vector>
 
 class DockerSystem {
 private:
     std::string docker_name;
     Stack stack;
 public:
-    DockerSystem(std::string docker_name);
+    explicit DockerSystem(std::string docker_name);
 
     void fill_stack_with_log();
     void crop_stack(int max);
+    static std::vector<std::string> get_container_names();
 
     //getter && setter
     std::string get_docker_name();
-    Stack get_stack();
+    Stack& get_stack();
+    const Stack& get_stack() const;
 };
 
 

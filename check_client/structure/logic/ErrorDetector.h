@@ -20,25 +20,27 @@
 
 #include "../FormalStructures/PrefixTree.h"
 
+#include <string>
+
 class ErrorDetector {
 private:
     float probability;
+    std::size_t matched_keywords;
     PrefixTree error_tree;
 public:
-    ErrorDetector();
+    explicit ErrorDetector(std::string keyword_file = {});
 
     //logic
     /*
      * Either returns:
      * -> 0 : no Error break probability == 0
-     * -> 1 : probability != 0 aber muss alle Prüfen
-     * -> 2 : 100% sent 10 str no need for further checks
-     *  -> -1 : Error
+     * -> 1 : probability > 0, continue checking the remaining logs
+     * -> 2 : maximum probability reached
      */
-    int detect_string(std::string test);
+    int detect_string(const std::string& test);
 
     //getter && setter
-    float get_probability();
+    float get_probability() const;
 
 };
 

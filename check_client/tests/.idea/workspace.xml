@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<project version="4">
+  <component name="AutoImportSettings">
+    <option name="autoReloadType" value="SELECTIVE" />
+  </component>
+  <component name="ChangeListManager">
+    <list default="true" id="120046f4-0c54-45d4-9a14-7544214a359d" name="Changes" comment="">
+      <change beforePath="$PROJECT_DIR$/../../.idea/editor.xml" beforeDir="false" afterPath="$PROJECT_DIR$/../../.idea/editor.xml" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../CMakeLists.txt" beforeDir="false" afterPath="$PROJECT_DIR$/../CMakeLists.txt" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../get_logs/get_container.sh" beforeDir="false" afterPath="$PROJECT_DIR$/../get_logs/get_container.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../get_logs/get_logs.sh" beforeDir="false" afterPath="$PROJECT_DIR$/../get_logs/get_logs.sh" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../main.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/../main.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../structure/API/Database.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/../structure/API/Database.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../structure/API/ServerPort.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/../structure/API/ServerPort.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../structure/API/ServerPort.h" beforeDir="false" afterPath="$PROJECT_DIR$/../structure/API/ServerPort.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../structure/FormalStructures/Item.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/../structure/FormalStructures/Item.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../structure/FormalStructures/Item.h" beforeDir="false" afterPath="$PROJECT_DIR$/../structure/FormalStructures/Item.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../structure/FormalStructures/PrefixTree.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/../structure/FormalStructures/PrefixTree.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../structure/FormalStructures/PrefixTree.h" beforeDir="false" afterPath="$PROJECT_DIR$/../structure/FormalStructures/PrefixTree.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../structure/FormalStructures/Stack.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/../structure/FormalStructures/Stack.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../structure/FormalStructures/Stack.h" beforeDir="false" afterPath="$PROJECT_DIR$/../structure/FormalStructures/Stack.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../structure/FormalStructures/TrieNode.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/../structure/FormalStructures/TrieNode.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../structure/FormalStructures/TrieNode.h" beforeDir="false" afterPath="$PROJECT_DIR$/../structure/FormalStructures/TrieNode.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../structure/logic/DockerSystem.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/../structure/logic/DockerSystem.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../structure/logic/DockerSystem.h" beforeDir="false" afterPath="$PROJECT_DIR$/../structure/logic/DockerSystem.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../structure/logic/ErrorDetector.cpp" beforeDir="false" afterPath="$PROJECT_DIR$/../structure/logic/ErrorDetector.cpp" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../structure/logic/ErrorDetector.h" beforeDir="false" afterPath="$PROJECT_DIR$/../structure/logic/ErrorDetector.h" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../../controller/check_client.py" beforeDir="false" afterPath="$PROJECT_DIR$/../../controller/check_client.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../../data/get_data.py" beforeDir="false" afterPath="$PROJECT_DIR$/../../data/get_data.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../../data/help__init_db.py" beforeDir="false" afterPath="$PROJECT_DIR$/../../data/help__init_db.py" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../../docs/Server_to_Docker.md" beforeDir="false" afterPath="$PROJECT_DIR$/../../docs/Server_to_Docker.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../../docs/Web-app.md" beforeDir="false" afterPath="$PROJECT_DIR$/../../docs/Web-app.md" afterDir="false" />
+      <change beforePath="$PROJECT_DIR$/../../web/main.js" beforeDir="false" afterPath="$PROJECT_DIR$/../../web/main.js" afterDir="false" />
+    </list>
+    <option name="SHOW_DIALOG" value="false" />
+    <option name="HIGHLIGHT_CONFLICTS" value="true" />
+    <option name="HIGHLIGHT_NON_ACTIVE_CHANGELIST" value="false" />
+    <option name="LAST_RESOLUTION" value="IGNORE" />
+  </component>
+  <component name="ClangdSettings">
+    <option name="formatViaClangd" value="false" />
+  </component>
+  <component name="Git.Settings">
+    <option name="RECENT_GIT_ROOT_PATH" value="$PROJECT_DIR$/../.." />
+  </component>
+  <component name="ProjectApplicationVersion">
+    <option name="ide" value="CLion" />
+    <option name="majorVersion" value="2026" />
+    <option name="minorVersion" value="3.0.2" />
+    <option name="productBranch" value="Classic" />
+  </component>
+  <component name="ProjectColorInfo"><![CDATA[{
+  "associatedIndex": 0,
+  "fromUser": false
+}]]></component>
+  <component name="ProjectId" id="3N1sgYRqBnjAVUxuVSwV0DijruY" />
+  <component name="ProjectViewState">
+    <option name="hideEmptyMiddlePackages" value="true" />
+    <option name="showLibraryContents" value="true" />
+  </component>
+  <component name="PropertiesComponent"><![CDATA[{
+  "keyToString": {
+    "CidrDebugProfileConversion": "true",
+    "CidrDebugProfileConversion262": "true",
+    "ModuleVcsDetector.initialDetectionPerformed": "true",
+    "RunOnceActivity.RadMigrateCodeStyle": "true",
+    "RunOnceActivity.ShowReadmeOnStart": "true",
+    "RunOnceActivity.cidr.known.project.marker": "true",
+    "RunOnceActivity.git.unshallow": "true",
+    "RunOnceActivity.readMode.enableVisualFormatting": "true",
+    "RunOnceActivity.typescript.service.memoryLimit.init": "true",
+    "cf.first.check.clang-format": "false",
+    "cidr.known.project.marker": "true",
+    "git-widget-placeholder": "main",
+    "python.packages.toolwindow.project.migrated.to.right.top.v2": "true"
+  }
+}]]></component>
+  <component name="RunManager">
+    <configuration name="phase1_tests.cpp" type="CppFileRunConfiguration" factoryName="CppFileRunConfiguration" REDIRECT_INPUT="false" ELEVATE="false" USE_EXTERNAL_CONSOLE="false" EMULATE_TERMINAL="false" PASS_PARENT_ENVS_2="true" PROJECT_NAME="tests" TARGET_NAME="phase1_tests.cpp" CONFIG_NAME="phase1_tests.cpp">
+      <option name="sourceFile" value="phase1_tests.cpp" />
+      <method v="2">
+        <option name="com.jetbrains.cidr.cpp.runfile.CppFileBuildBeforeRunTaskProvider$BasicBuildBeforeRunTask" enabled="true" />
+      </method>
+    </configuration>
+    <configuration default="true" type="PythonConfigurationType" factoryName="Python">
+      <option name="ENV_FILES" value="" />
+      <option name="INTERPRETER_OPTIONS" value="" />
+      <option name="PARENT_ENVS" value="true" />
+      <envs>
+        <env name="PYTHONUNBUFFERED" value="1" />
+      </envs>
+      <option name="SDK_HOME" value="" />
+      <option name="WORKING_DIRECTORY" value="" />
+      <option name="IS_MODULE_SDK" value="false" />
+      <option name="ADD_CONTENT_ROOTS" value="true" />
+      <option name="ADD_SOURCE_ROOTS" value="true" />
+      <module name="" />
+      <option name="RUN_TOOL" value="" />
+      <option name="RUN_AS_SCRIPT" value="" />
+      <option name="SCRIPT_NAME" value="" />
+      <option name="PARAMETERS" value="" />
+      <option name="SHOW_COMMAND_LINE" value="false" />
+      <option name="EMULATE_TERMINAL" value="false" />
+      <option name="MODULE_MODE" value="false" />
+      <option name="REDIRECT_INPUT" value="false" />
+      <option name="INPUT_FILE" value="" />
+      <method v="2" />
+    </configuration>
+    <configuration default="true" type="Tox" factoryName="Tox">
+      <option name="ENV_FILES" value="" />
+      <option name="INTERPRETER_OPTIONS" value="" />
+      <option name="PARENT_ENVS" value="true" />
+      <option name="SDK_HOME" value="" />
+      <option name="WORKING_DIRECTORY" value="" />
+      <option name="IS_MODULE_SDK" value="false" />
+      <option name="ADD_CONTENT_ROOTS" value="true" />
+      <option name="ADD_SOURCE_ROOTS" value="true" />
+      <option name="RUN_TOOL" value="" />
+      <option name="RUN_AS_SCRIPT" value="" />
+      <method v="2" />
+    </configuration>
+  </component>
+  <component name="SelectedDebugProfileService"><![CDATA[{
+  "profileIdByStamp": [
+    {
+      "first": {
+        "##RUN_CONFIGURATION##": "C/C++ File.phase1_tests.cpp"
+      },
+      "second": "8be839cb-9828-415f-8436-4ba8d94c08bf"
+    }
+  ],
+  "modificationCount": 3
+}]]></component>
+  <component name="TaskManager">
+    <task active="true" id="Default" summary="Default task">
+      <changelist id="120046f4-0c54-45d4-9a14-7544214a359d" name="Changes" comment="" />
+      <created>1796426019660</created>
+      <option name="number" value="Default" />
+      <option name="presentableId" value="Default" />
+      <updated>1796426019660</updated>
+    </task>
+    <servers />
+  </component>
+  <component name="TypeScriptGeneratedFilesManager">
+    <option name="version" value="3" />
+  </component>
+</project>

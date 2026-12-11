@@ -30,28 +30,24 @@ flowchart LR
 
     %% 3. Rückmeldung & Error-Handling
     CPP ==>|"0 / 1"| Python
-    Python -->|"if return 1"| DB_Bottom
-    CPP -.-> DB_Bottom
-    DB_Bottom -.->|"if Return server == 1 -> get {error}"| Python
+    CPP -->|"save selected errors"| DB_Bottom
+    Python -->|"read errors when return_code = 1"| DB_Bottom
 
 ````
 # case 2
-The following diagram describes the planned C++ inventory-refresh flow. The
-current `GET /load_all_servers` endpoint reads the container and error tables
-directly; it does not start this C++ flow. The TCP implementation needed for
-the planned flow is not complete yet (see "Start- und Socket-Aufbau" below).
+The following diagram describes the C++ inventory-refresh flow. The
+`GET /load_all_servers` endpoint reads the container and error tables directly;
+`POST /server_status/basic/request_type_2` refreshes the inventory through C++.
 ````mermaid
 flowchart LR
-    UI["Web UI<br/>index.html / main.js"] -->|"Button-Klick / Load<br/>GET /load_all_servers"| API["FastAPI Endpoint<br/>server.py"]
-    API -->|"check_all_server()"| Ctrl["Python Controller<br/>server.py"]
-    Ctrl -->|"opp_type = 2"| CPP["C++ Backend<br/>main.cpp (case 2)"]
-    CPP -->|"get_container_names()"| Daemon(["Docker Daemon<br/>Container-Liste"])
-    Daemon -->|"Namen / IDs"| CPP
-    CPP -->|"save_docker_name()"| DB[("SQLite DB<br/>database_deamon / AllDockerContainer")]
-    CPP -.->|"back_to_original_controller(2, 0)"| Ctrl
-    Ctrl -->|"fetch_containers_from_db()"| DB
-    DB -->|"Container-Liste"| Ctrl
-    Ctrl -->|"JSON (containers)"| API
+    UI["Web UI / Client"] -->|"POST request_type_2"| API["FastAPI Endpoint<br/>server.py"]
+    API -->|"reqeust_type_2()"| Ctrl["Python Controller<br/>check_client.py"]
+    Ctrl -->|"TCP JSON request"| CPP["C++ Backend<br/>main.cpp (type 2)"]
+    CPP -->|"docker ps --format"| Daemon(["Docker Daemon<br/>Container-Liste"])
+    Daemon -->|"Namen"| CPP
+    CPP -->|"save_docker_name()"| DB[("Shared SQLite DB<br/>database_deamon")]
+    CPP -->|"TCP JSON response"| Ctrl
+    Ctrl -->|"Result"| API
     API -->|"Response"| UI
 ````
 
@@ -59,48 +55,47 @@ flowchart LR
 
 ### Aktueller Stand
 
-Debian Linux ist die vorgesehene Laufzeitumgebung für den C++-Socket und die
-Docker-Skripte. Der Browser spricht HTTP mit FastAPI auf Port `9000`;
-`controller/check_client.py` soll eine TCP-Verbindung zu `127.0.0.1:9876`
-öffnen. `Listener()` ist der vorgesehene Einstiegspunkt für die
-Auftragsverarbeitung. Der vollständige Request-Ablauf muss auf dem
-Debian-Zielsystem getestet werden: Dazu gehören das Annehmen der Verbindung,
-das Lesen des Requests und die Rückgabe des Ergebnisses. Diese Punkte
-beschreiben den Implementierungs- und Teststand, nicht die Eignung von Debian
-oder des gewählten Socket-Ansatzes.
+Debian Linux is the target runtime for the C++ socket and Docker CLI. FastAPI
+serves HTTP on port `9000`; the C++ process listens on loopback at
+`127.0.0.1:9876`. For each request, Python sends one newline-terminated JSON
+object (for example `{"id": 0, "type": 2}\n`) and waits for one JSON response
+before closing the connection.
 
-Außerdem schließt der Python-Client die Verbindung direkt nach `sendall()`, ohne
-eine Antwort abzuwarten. C++ versucht seinerseits, Ergebnisse über einen
-separaten HTTP-Aufruf an FastAPI zurückzusenden. Für den ersten funktionierenden
-Durchlauf sollte nur eine dieser Rückgabevarianten übrig bleiben.
+For type `1`, C++ resolves the container name from SQLite, runs
+`docker logs --tail 10 <name>` with separate process arguments, evaluates the
+last ten lines, and stores selected errors in `database_deamon_errors`. For
+type `2`, it runs `docker ps --format {{.Names}}` and stores newly discovered
+names. Docker output is read through pipes; the C++ implementation does not
+interpolate names into a shell command or write intermediate log files.
+Malformed or oversized TCP requests receive an error response without stopping
+the listener. FastAPI returns the controller's result to the HTTP caller; C++
+does not make a second HTTP callback.
 
-### Empfohlener erster Ablauf
+The C++ checker and controller must use the same SQLite file. Set the absolute
+`LOGWATCH_DATABASE_PATH` environment variable in both processes to override the
+default path. The default C++ path is supplied by CMake and Python uses the same
+environment variable when opening the database.
 
-1. FastAPI und C++ auf demselben Debian-Host starten. Die
-   C++-Socket-Implementierung und Docker-Skripte sind für diesen Linux-Host
-   vorgesehen.
-2. FastAPI bleibt der HTTP-Einstiegspunkt auf `9000`; C++ läuft als dauerhaft
-   aktiver TCP-Server auf `9876`.
-3. Für jede TCP-Verbindung sendet Python genau eine JSON-Zeile, zum Beispiel
-   `{"id": 0, "type": 2}\n`. C++ liest bis zum Zeilenumbruch, bearbeitet den
-   Auftrag und antwortet mit einer JSON-Zeile. Python liest die Antwort, bevor
-   die Verbindung geschlossen wird.
-4. C++ muss in einer Schleife `listen()` und `accept()` verwenden und pro
-   Verbindung vollständig lesen und antworten. Danach erst den HTTP-Endpunkt
-   für den Auftrag freigeben. So gibt FastAPI Erfolg oder Fehler des C++-Auftrags
-   an den Browser zurück, ohne einen zweiten Callback-Port.
-5. Für den lokalen Web-Teil genügen die Befehle in `Web-app.md`; die
-   Containerliste kann dort bereits aus SQLite geladen werden. Die C++-Prüfung
-   bleibt davon getrennt, bis der TCP-Ablauf fertig ist.
+### Local startup
+
+1. Start FastAPI and C++ on the same Debian host. Keep C++ running as a service
+   while FastAPI handles web requests.
+2. Start the C++ executable first; it binds `127.0.0.1:9876`. FastAPI remains on
+   `127.0.0.1:9000`.
+3. Use `POST /server_status/basic/request_type_1` to check containers or
+   `POST /server_status/basic/request_type_2` to refresh inventory. The older
+   misspelled type-1 GET path remains available for compatibility.
+4. The dashboard's `GET /load_all_servers` route continues to load data
+   directly from SQLite and does not trigger a Docker refresh.
 
 ### Wenn die Prozesse später in Docker laufen
 
-Für den Zielbetrieb sind zwei Compose-Services sinnvoll: `controller` für
-FastAPI und `checker` für den C++-TCP-Server. Zwischen ihnen wird Port `9876`
-nicht auf den Host veröffentlicht; der Controller verbindet sich mit
-`checker:9876`. `127.0.0.1` innerhalb eines Containers bezeichnet nur genau
-diesen Container, nicht den jeweils anderen Service. Nur der Web-Port `9000`
-muss für den Browser veröffentlicht werden.
+Der aktuelle Socket bindet absichtlich nur `127.0.0.1`. Damit können FastAPI
+und C++ auf demselben Host kommunizieren, aber zwei getrennte Compose-Services
+können sich so nicht erreichen. Für getrennte Services müssen Bind-Adresse und
+Controller-Zielhost konfigurierbar gemacht werden; nur dann kann der Controller
+`checker:9876` verwenden. Der Socket-Port muss nicht auf dem Host veröffentlicht
+werden, und nur der Web-Port `9000` sollte für den Browser erreichbar sein.
 
 Die SQLite-Datei sollte über ein gemeinsames Volume erreichbar sein, bis eine
 eigene Datenbank eingeführt wird. Langfristig sollte Python allein in SQLite
@@ -114,8 +109,6 @@ geeigneter Container-Startmechanismus.
 Compose mit Healthchecks und Restart-Policies ist für den dauerhaften Betrieb
 passender als ein Bash-Skript, das mehrere Hintergrundprozesse startet. Die
 CMake-Build-Konfiguration ist in `check_client/CMakeLists.txt` festgelegt.
-Compose oder ein Startskript braucht weiterhin die endgültigen
-Arbeitsverzeichnisse und das TCP-Nachrichtenformat.
 
 ### C++-Build auf Debian
 
@@ -125,10 +118,9 @@ Im Repository-Root:
 sudo apt install build-essential cmake libsqlite3-dev
 cmake -S check_client -B check_client/build
 cmake --build check_client/build --parallel
+ctest --test-dir check_client/build --output-on-failure
 ```
 
-Die Konfiguration enthält alle C++-Quelldateien und bindet SQLite ein. Sie
-beschreibt den Build, bestätigt aber noch keinen erfolgreichen Build oder
-End-to-End-Test auf dem Debian-Zielsystem. Zum Bauen sollte der CMake-Target
-verwendet werden, nicht `g++ main.cpp` allein: Der Target kompiliert auch die
-Implementierungsdateien und bindet SQLite ein.
+Der CMake-Target bindet SQLite ein und umfasst die C++-Serverkomponenten sowie
+Regressionstests für Docker-Prozesse, Log-Auswertung, TCP-Anfragen und SQLite.
+Zum Bauen sollte der CMake-Target verwendet werden, nicht `g++ main.cpp` allein.
