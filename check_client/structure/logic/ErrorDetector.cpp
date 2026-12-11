@@ -21,6 +21,8 @@ std::string lowercase(std::string value) {
 }
 
 ErrorDetector::ErrorDetector(std::string keyword_file) : probability(0.0F), matched_keywords(0) {
+    // warum läd man hier ein backup wenn die logs nicht gefunden werden wa sist denn das für ein schwachsinn!
+    // wenn keine logs gefunden werden dann muss deas programm gekilled werden -test
     if (keyword_file.empty()) {
 #ifdef LOGWATCH_ERROR_KEYWORDS_PATH
         keyword_file = LOGWATCH_ERROR_KEYWORDS_PATH;
