@@ -144,10 +144,26 @@ void DockerSystem::crop_stack(int max) {
     stack.set_max_size(max);
 }
 
-std::vector<std::string> DockerSystem::get_container_names() {
-    const CommandResult result = run_command({"docker", "ps", "--format", "{{.Names}}"});
+std::vector<DockerContainerInfo> DockerSystem::get_container_inventory() {
+    const CommandResult result = run_command({"docker", "ps", "-a", "--format", "{{.Names}}|{{.State}}"});
     require_success(result, "Docker container listing");
-    return split_lines(result.output);
+    std::vector<DockerContainerInfo> containers;
+    for (const auto& line : split_lines(result.output)) {
+        const std::size_t separator = line.find('|');
+        if (separator == std::string::npos || separator == 0 || separator + 1 == line.size()) {
+            throw std::runtime_error("Docker returned an invalid container inventory row");
+        }
+        containers.push_back({line.substr(0, separator), line.substr(separator + 1)});
+    }
+    return containers;
+}
+
+std::vector<std::string> DockerSystem::get_container_names() {
+    std::vector<std::string> names;
+    for (const auto& container : get_container_inventory()) {
+        names.push_back(container.name);
+    }
+    return names;
 }
 
 

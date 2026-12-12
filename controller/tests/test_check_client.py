@@ -13,6 +13,42 @@ import check_client
 
 
 class CheckClientTests(unittest.TestCase):
+    def test_request_container_check_sends_only_the_requested_container(self):
+        server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        server.bind(("127.0.0.1", 0))
+        server.listen(1)
+        server.settimeout(5)
+        host, port = server.getsockname()
+        requests = []
+
+        def receive_request():
+            connection, _ = server.accept()
+            with connection:
+                payload = bytearray()
+                while b"\n" not in payload:
+                    payload.extend(connection.recv(4096))
+                request = json.loads(payload.decode("utf-8").splitlines()[0])
+                requests.append(request)
+                connection.sendall(json.dumps({
+                    "ok": True,
+                    "id": request["id"],
+                    "type": 1,
+                    "return_code": 1,
+                }).encode("utf-8") + b"\n")
+
+        listener = threading.Thread(target=receive_request)
+        listener.start()
+        try:
+            with patch.object(check_client, "HOST", host), patch.object(check_client, "PORT", port):
+                response = check_client.request_container_check(204)
+        finally:
+            listener.join(timeout=6)
+            server.close()
+
+        self.assertFalse(listener.is_alive())
+        self.assertEqual(requests, [{"id": 204, "type": 1}])
+        self.assertEqual(response["return_code"], 1)
+
     def test_request_type_1_sends_every_server_by_importance_and_reads_replies(self):
         with tempfile.TemporaryDirectory() as temporary_directory:
             database_path = pathlib.Path(temporary_directory) / "Docker.db"

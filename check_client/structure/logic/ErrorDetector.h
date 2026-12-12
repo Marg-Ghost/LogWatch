@@ -21,12 +21,15 @@
 #include "../FormalStructures/PrefixTree.h"
 
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 class ErrorDetector {
 private:
     float probability;
     std::size_t matched_keywords;
     PrefixTree error_tree;
+    PrefixTree reversed_error_tree;
 public:
     explicit ErrorDetector(std::string keyword_file = {});
 
@@ -38,6 +41,7 @@ public:
      * -> 2 : maximum probability reached
      */
     int detect_string(const std::string& test);
+    std::unordered_map<int, std::string> select_error_context(const std::vector<std::string>& newest_first);
 
     //getter && setter
     float get_probability() const;

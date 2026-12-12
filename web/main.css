@@ -120,7 +120,8 @@ main {
     font-size: 13px;
 }
 
-#reload {
+#reload,
+#refresh-inventory {
     padding: 6px 10px;
     border: 1px solid #a7a7a7;
     background: transparent;
@@ -130,7 +131,9 @@ main {
 }
 
 #reload:hover,
-#reload:focus-visible {
+#reload:focus-visible,
+#refresh-inventory:hover,
+#refresh-inventory:focus-visible {
     background: #3a3a3a;
 }
 
@@ -197,6 +200,34 @@ main {
     margin: 0;
     font-size: 12px;
     text-align: right;
+}
+
+.container-actions {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin: 8px 0 0 10px;
+}
+
+.check-container {
+    padding: 5px 8px;
+    border: 1px solid #555555;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+    font: inherit;
+    font-size: 12px;
+}
+
+.check-container:disabled,
+#refresh-inventory:disabled {
+    cursor: wait;
+    opacity: 0.65;
+}
+
+.check-status {
+    overflow-wrap: anywhere;
+    font-size: 12px;
 }
 
 .state-message {

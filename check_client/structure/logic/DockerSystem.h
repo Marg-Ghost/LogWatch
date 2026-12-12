@@ -10,6 +10,11 @@
 #include <string>
 #include <vector>
 
+struct DockerContainerInfo {
+    std::string name;
+    std::string status;
+};
+
 class DockerSystem {
 private:
     std::string docker_name;
@@ -19,6 +24,7 @@ public:
 
     void fill_stack_with_log();
     void crop_stack(int max);
+    static std::vector<DockerContainerInfo> get_container_inventory();
     static std::vector<std::string> get_container_names();
 
     //getter && setter

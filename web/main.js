@@ -62,7 +62,20 @@ async function load_all_server(){
             count.className = "problem-count";
             count.textContent = `${problemCount}-Problems`;
 
-            card.append(title, meta, count);
+            const actions = document.createElement("div");
+            actions.className = "container-actions";
+            const checkButton = document.createElement("button");
+            checkButton.type = "button";
+            checkButton.className = "check-container";
+            checkButton.textContent = "Check errors with AI";
+            const checkStatus = document.createElement("span");
+            checkStatus.className = "check-status";
+            checkStatus.setAttribute("role", "status");
+            checkStatus.setAttribute("aria-live", "polite");
+            checkButton.addEventListener("click", () => check_container(container, checkButton, checkStatus));
+            actions.append(checkButton, checkStatus);
+
+            card.append(title, meta, count, actions);
             if (problemCount > 0) {
                 const indicator = document.createElement("span");
                 indicator.className = "status-indicator";
@@ -129,6 +142,7 @@ function show_container_details(container) {
 function render_selected_error() {
     const message = document.getElementById("error-message");
     const counter = document.getElementById("error-counter");
+    const assessmentRating = document.getElementById("assessment-rating");
     const previous = document.getElementById("previous-error");
     const next = document.getElementById("next-error");
 
@@ -144,10 +158,66 @@ function render_selected_error() {
 
     previous.disabled = selectedErrorIndex === 0;
     next.disabled = selectedErrors.length === 0 || selectedErrorIndex === selectedErrors.length - 1;
-    document.getElementById("solution-text").textContent =
+    const assessment = selectedContainer.assessment;
+    assessmentRating.textContent = assessment ?
+        `Severity: ${assessment.severity_score}/10 — ${assessment.severity_label} (confidence ${Math.round(assessment.confidence * 100)}%)` :
+        (selectedErrors.length === 0 ? "No error assessment needed." : "No AI assessment available.");
+    const assessmentDetails = assessment ? [
+        assessment.summary,
+        assessment.root_causes.length ? `Possible causes:\n- ${assessment.root_causes.join("\n- ")}` : "",
+        assessment.recommended_actions.length ? `Recommended actions:\n- ${assessment.recommended_actions.join("\n- ")}` : ""
+    ].filter(Boolean).join("\n\n") : "";
+    document.getElementById("solution-text").textContent = assessmentDetails ||
         selectedContainer.solution || selectedContainer.ai_answer || "No AI answer available.";
 }
 
+async function check_container(container, button, status) {
+    button.disabled = true;
+    status.textContent = "Checking logs and requesting AI assessment...";
+    try {
+        const response = await fetch(`/server_status/basic/request_type_1/${encodeURIComponent(container.id)}`, {
+            method: "POST"
+        });
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(typeof result.detail === "string" ? result.detail : `Request failed (${response.status})`);
+        }
+
+        container.errors = result.errors || {};
+        container.assessment = result.assessment;
+        await load_all_server();
+        const refreshedContainer = containers.find((item) => String(item.id) === String(container.id)) || container;
+        refreshedContainer.assessment = result.assessment;
+        show_container_details(refreshedContainer);
+        status.textContent = result.return_code === 0 ? "No errors detected." : "Assessment complete.";
+    } catch (error) {
+        status.textContent = `Check failed: ${error.message}`;
+    } finally {
+        button.disabled = false;
+    }
+}
+
+async function refresh_inventory() {
+    const button = document.getElementById("refresh-inventory");
+    button.disabled = true;
+    loadStatus.textContent = "Refreshing Docker inventory...";
+    try {
+        const response = await fetch("/server_status/basic/request_type_2", {method: "POST"});
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(typeof result.detail === "string" ? result.detail : `Request failed (${response.status})`);
+        }
+        await load_all_server();
+        loadStatus.textContent = "Docker inventory refreshed";
+    } catch (error) {
+        await load_all_server();
+        loadStatus.textContent = `Inventory refresh failed; showing saved containers: ${error.message}`;
+    } finally {
+        button.disabled = false;
+    }
+}
+
+document.getElementById("refresh-inventory").addEventListener("click", refresh_inventory);
 document.getElementById("reload").addEventListener("click", load_all_server);
 document.getElementById("close-details").addEventListener("click", () => {
     detailsPanel.hidden = true;
@@ -160,4 +230,4 @@ document.getElementById("next-error").addEventListener("click", () => {
     selectedErrorIndex += 1;
     render_selected_error();
 });
-load_all_server();
+refresh_inventory();

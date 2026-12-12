@@ -23,7 +23,9 @@ struct ErrorAnalysis {
 };
 
 ErrorAnalysis analyze_logs(DockerSystem& docker);
+}
 
+// main bleibt außerhalb des anonymen Namespace, damit der Linker den Einstiegspunkt findet.
 int main() {
     try {
         //server-setup
@@ -55,7 +57,11 @@ int main() {
                     server.respond(true, analysis.return_code);
                 //type 2 operation -> get all docker in db
                 } else if (request_type == 2) {
-                    database.save_docker_name(DockerSystem::get_container_names());
+                    std::vector<std::pair<std::string, std::string>> inventory;
+                    for (const auto& container : DockerSystem::get_container_inventory()) {
+                        inventory.emplace_back(container.name, container.status);
+                    }
+                    database.update_docker_inventory(std::move(inventory));
                     server.respond(true, 0);
                 }
             } catch (const std::exception& error) {
@@ -69,6 +75,7 @@ int main() {
     }
 }
 
+namespace {
 
 /*
 Required -> TCP connection + get from log + post data to stack
@@ -86,26 +93,13 @@ ErrorAnalysis analyze_logs(DockerSystem& docker) {
     Stack& log_stack = docker.get_stack();
     while (!log_stack.empty()) {
         std::string line = log_stack.pop().get_data();
-        detector.detect_string(line);
         newest_first.push_back(std::move(line));
     }
 
+    // Die jüngste Trefferzeile samt scoreabhängigem Kontext wird an den Server zurückgegeben.
     //eval 
-    const float probability = detector.get_probability();
-    std::size_t message_count = 0;
-    if (probability >= 0.8F) {
-        message_count = 10;
-    } else if (probability >= 0.5F) {
-        message_count = 5;
-    } else if (probability >= 0.3F) {
-        message_count = 3;
-    }
-    message_count = std::min(message_count, newest_first.size());
-
-    std::unordered_map<int, std::string> messages;
-    for (std::size_t index = 0; index < message_count; index++) {
-        messages.emplace(static_cast<int>(index + 1), newest_first[index]);
-    }
-    return {std::move(messages), message_count == 0 ? 0 : 1};
+    std::unordered_map<int, std::string> messages = detector.select_error_context(newest_first);
+    const int return_code = messages.empty() ? 0 : 1;
+    return {std::move(messages), return_code};
 }
 }

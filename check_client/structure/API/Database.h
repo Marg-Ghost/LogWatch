@@ -7,6 +7,7 @@
 
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 class Database {
@@ -19,6 +20,7 @@ public:
     std::string get_name_from_id(std::string id);
     void save_error_entry(std::string id, std::unordered_map<int, std::string> error);
     void save_docker_name(std::vector<std::string> docker_names);
+    void update_docker_inventory(std::vector<std::pair<std::string, std::string>> docker_inventory);
 
 };
 

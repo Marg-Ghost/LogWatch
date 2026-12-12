@@ -18,6 +18,11 @@ std::string lowercase(std::string value) {
     });
     return value;
 }
+
+std::string reversed(std::string value) {
+    std::reverse(value.begin(), value.end());
+    return value;
+}
 }
 
 ErrorDetector::ErrorDetector(std::string keyword_file) : probability(0.0F), matched_keywords(0) {
@@ -41,7 +46,10 @@ ErrorDetector::ErrorDetector(std::string keyword_file) : probability(0.0F), matc
             line.pop_back();
         }
         if (!line.empty()) {
-            error_tree.insert(lowercase(line));
+            const std::string keyword = lowercase(line);
+            error_tree.insert(keyword);
+            // Rückwärts gespeichert werden Schlüsselwort-Endungen zu Trie-Präfixen.
+            reversed_error_tree.insert(reversed(keyword));
         }
     }
 }
@@ -49,8 +57,13 @@ ErrorDetector::ErrorDetector(std::string keyword_file) : probability(0.0F), matc
 int ErrorDetector::detect_string(const std::string& test) {
     std::string token;
     const auto count_token = [this, &token] {
-        if (!token.empty() && error_tree.search(token)) {
-            ++matched_keywords;
+        if (!token.empty()) {
+            // Erst das ganze Wort prüfen, danach bei Bedarf auf eine bekannte Endung.
+            if (error_tree.search(token)) {
+                ++matched_keywords;
+            } else if (reversed_error_tree.has_word_prefix(reversed(token))) {
+                ++matched_keywords;
+            }
         }
         token.clear();
     };
@@ -78,6 +91,45 @@ int ErrorDetector::detect_string(const std::string& test) {
     probability = static_cast<float>((std::exp(exponent * matches) - 1.0) /
                                      (std::exp(exponent * 8.0) - 1.0));
     return 1;
+}
+
+std::unordered_map<int, std::string> ErrorDetector::select_error_context(
+    const std::vector<std::string>& newest_first) {
+    std::size_t mean_error_index = newest_first.size();
+    // Die Logs sind neueste zuerst; der erste Treffer markiert die jüngste Fehlerzeile.
+    for (std::size_t index = 0; index < newest_first.size(); ++index) {
+        const std::size_t previous_matches = matched_keywords;
+        detect_string(newest_first[index]);
+        if (matched_keywords > previous_matches && mean_error_index == newest_first.size()) {
+            mean_error_index = index;
+        }
+    }
+
+    if (mean_error_index == newest_first.size()) {
+        return {};
+    }
+
+    // Der Gesamtscore bestimmt, wie viel Kontext um den Fehler mitgesendet wird.
+    std::size_t context_radius = 0;
+    if (matched_keywords >= 8) {
+        context_radius = 5;
+    } else if (matched_keywords == 7) {
+        context_radius = 3;
+    } else if (matched_keywords == 6) {
+        context_radius = 2;
+    }
+
+    const std::size_t first_index = mean_error_index > context_radius
+        ? mean_error_index - context_radius
+        : 0;
+    const std::size_t last_index = mean_error_index +
+        std::min(context_radius, newest_first.size() - mean_error_index - 1);
+
+    std::unordered_map<int, std::string> messages;
+    for (std::size_t index = first_index; index <= last_index; ++index) {
+        messages.emplace(static_cast<int>(index - first_index + 1), newest_first[index]);
+    }
+    return messages;
 }
 
 //getter && setter

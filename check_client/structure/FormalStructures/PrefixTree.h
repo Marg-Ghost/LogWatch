@@ -16,6 +16,7 @@ public:
     void insert(const std::string& word);
     bool search(const std::string& word) const;
     bool starts_with(const std::string& word) const;
+    bool has_word_prefix(const std::string& word) const;
 };
 
 

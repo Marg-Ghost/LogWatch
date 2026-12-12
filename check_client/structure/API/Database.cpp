@@ -289,3 +289,60 @@ void Database::save_docker_name(std::vector<std::string> docker_names) {
         throw;
     }
 }
+
+void Database::update_docker_inventory(std::vector<std::pair<std::string, std::string>> docker_inventory) {
+    Connection connection(database_name);
+    connection.execute("BEGIN IMMEDIATE;");
+    try {
+        Statement mark_missing(connection.get(),
+            "UPDATE database_deamon SET status = 'not_found', last_updated = CURRENT_TIMESTAMP;");
+        mark_missing.expect_done();
+
+        Statement find_existing(connection.get(), "SELECT COUNT(*) FROM database_deamon WHERE name = ?;");
+        Statement update(connection.get(),
+            "UPDATE database_deamon SET status = ?, last_updated = CURRENT_TIMESTAMP WHERE name = ?;");
+        Statement insert(connection.get(),
+            "INSERT INTO database_deamon (name, status, importance, type) VALUES (?, ?, 0, 'container');");
+        std::unordered_set<std::string> seen;
+        for (const auto& [name, status] : docker_inventory) {
+            if (name.empty() || status.empty()) {
+                throw std::invalid_argument("Docker container name and status cannot be empty");
+            }
+            if (!seen.emplace(name).second) {
+                continue;
+            }
+
+            sqlite3_bind_text(find_existing.get(), 1, name.c_str(), static_cast<int>(name.size()), SQLITE_TRANSIENT);
+            if (sqlite3_step(find_existing.get()) != SQLITE_ROW) {
+                throw std::runtime_error("Could not look up container name: " + std::string(sqlite3_errmsg(connection.get())));
+            }
+            const int count = sqlite3_column_int(find_existing.get(), 0);
+            sqlite3_reset(find_existing.get());
+            sqlite3_clear_bindings(find_existing.get());
+            if (count > 1) {
+                throw std::runtime_error("Container name is ambiguous in the database: " + name);
+            }
+
+            if (count == 1) {
+                sqlite3_bind_text(update.get(), 1, status.c_str(), static_cast<int>(status.size()), SQLITE_TRANSIENT);
+                sqlite3_bind_text(update.get(), 2, name.c_str(), static_cast<int>(name.size()), SQLITE_TRANSIENT);
+                update.expect_done();
+                sqlite3_reset(update.get());
+                sqlite3_clear_bindings(update.get());
+            } else {
+                sqlite3_bind_text(insert.get(), 1, name.c_str(), static_cast<int>(name.size()), SQLITE_TRANSIENT);
+                sqlite3_bind_text(insert.get(), 2, status.c_str(), static_cast<int>(status.size()), SQLITE_TRANSIENT);
+                insert.expect_done();
+                sqlite3_reset(insert.get());
+                sqlite3_clear_bindings(insert.get());
+            }
+        }
+        connection.execute("COMMIT;");
+    } catch (...) {
+        try {
+            connection.execute("ROLLBACK;");
+        } catch (...) {
+        }
+        throw;
+    }
+}

@@ -43,9 +43,9 @@ flowchart LR
     UI["Web UI / Client"] -->|"POST request_type_2"| API["FastAPI Endpoint<br/>server.py"]
     API -->|"reqeust_type_2()"| Ctrl["Python Controller<br/>check_client.py"]
     Ctrl -->|"TCP JSON request"| CPP["C++ Backend<br/>main.cpp (type 2)"]
-    CPP -->|"docker ps --format"| Daemon(["Docker Daemon<br/>Container-Liste"])
-    Daemon -->|"Namen"| CPP
-    CPP -->|"save_docker_name()"| DB[("Shared SQLite DB<br/>database_deamon")]
+    CPP -->|"docker ps -a --format"| Daemon(["Docker Daemon<br/>Container-Liste"])
+    Daemon -->|"Namen und Status"| CPP
+    CPP -->|"update_docker_inventory()"| DB[("Shared SQLite DB<br/>database_deamon")]
     CPP -->|"TCP JSON response"| Ctrl
     Ctrl -->|"Result"| API
     API -->|"Response"| UI
@@ -64,8 +64,10 @@ before closing the connection.
 For type `1`, C++ resolves the container name from SQLite, runs
 `docker logs --tail 10 <name>` with separate process arguments, evaluates the
 last ten lines, and stores selected errors in `database_deamon_errors`. For
-type `2`, it runs `docker ps --format {{.Names}}` and stores newly discovered
-names. Docker output is read through pipes; the C++ implementation does not
+type `2`, it runs `docker ps -a --format {{.Names}}|{{.State}}` and stores newly
+discovered names, including stopped containers. It also refreshes each container's state;
+rows no longer found are retained and marked `not_found` rather than deleted.
+Docker output is read through pipes; the C++ implementation does not
 interpolate names into a shell command or write intermediate log files.
 Malformed or oversized TCP requests receive an error response without stopping
 the listener. FastAPI returns the controller's result to the HTTP caller; C++
@@ -87,6 +89,29 @@ environment variable when opening the database.
    misspelled type-1 GET path remains available for compatibility.
 4. The dashboard's `GET /load_all_servers` route continues to load data
    directly from SQLite and does not trigger a Docker refresh.
+
+Each dashboard container card can trigger
+`POST /server_status/basic/request_type_1/{container_id}`. The controller sends one
+type-1 TCP request, reads the saved error lines as a single incident context,
+retrieves matching documents from ChromaDB, and submits that combined context
+once to Gemini. Gemini returns a validated severity score, label, summary,
+possible causes, suggested actions, and confidence. Empty RAG collections are
+valid; the prompt notes that no RAG documents were found. The 0–10 severity is
+an LLM assessment, not a statistically calibrated probability.
+
+The Docker log excerpt is transmitted to Google's Gemini API when this action
+is used. Logs can contain credentials, tokens, personal information, or other
+sensitive data; do not submit such logs without first applying an appropriate
+redaction policy. Configure `GEMINI_API_KEY` as an environment variable for
+the FastAPI process. Install the AI dependencies from the repository root with
+`python -m pip install -r ai/requirements.txt`. The application does not load a
+`.env` file.
+
+`.aiignore` excludes `.env` files from AI context where the integrated AI
+client honors that convention. It is not an operating-system access control
+and does not prevent arbitrary tools or commands from reading files. For a
+hard restriction, run the agent under a separate OS account or use filesystem
+ACLs that deny access; keep `.env` ignored by Git as well.
 
 ### Wenn die Prozesse später in Docker laufen
 

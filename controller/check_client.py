@@ -115,6 +115,19 @@ def _send_request(payload):
         raise ValueError("C++ server closed the connection without a complete response")
     return json.loads(response.decode("utf-8").splitlines()[0])
 
+def request_container_check(container_id):
+    if isinstance(container_id, bool) or not isinstance(container_id, int) or container_id <= 0:
+        raise ValueError("Container id must be a positive integer")
+
+    response = _send_request({"id": container_id, "type": 1})
+    if not isinstance(response, dict) or response.get("id") != container_id or response.get("type") != 1:
+        raise ValueError("C++ server returned a response for a different request")
+    if not response.get("ok"):
+        raise RuntimeError(response.get("error") or "C++ container check failed")
+    if response.get("return_code") not in (0, 1):
+        raise ValueError("C++ server returned an invalid container-check result")
+    return response
+
 def reqeust_type_1():
     from data.get_data import get_database_path
 

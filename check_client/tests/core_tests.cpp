@@ -167,6 +167,13 @@ void test_stack_and_prefix_tree() {
     require(!tree.search("err"), "Trie exact search must reject a prefix as a whole word");
     require(tree.starts_with("err"), "Trie must find a stored prefix");
     require(!tree.starts_with("missing"), "Trie must reject an unknown prefix");
+
+    PrefixTree reversed_tree;
+    reversed_tree.insert("rorre");
+    require(reversed_tree.has_word_prefix("rorreehcac"),
+            "A reversed trie must find a complete keyword at the start of a reversed compound word");
+    require(!reversed_tree.has_word_prefix("sselrorre"),
+            "A reversed trie must reject a keyword that is not a suffix of the original word");
 }
 
 void test_database_reads_writes_and_failures() {
@@ -187,6 +194,20 @@ void test_database_reads_writes_and_failures() {
             "Repeated inventory names must not create duplicates");
     require(query_text(raw_database, "SELECT status FROM database_deamon WHERE name = 'existing'") == "running",
             "Existing container metadata must not be overwritten");
+    sqlite3_close(raw_database);
+
+    database.update_docker_inventory({{"existing", "exited"}, {"active", "running"}});
+    sqlite3_open(path.string().c_str(), &raw_database);
+    require(query_integer(raw_database, "SELECT COUNT(*) FROM database_deamon") == 3,
+            "Inventory refresh must retain rows that are no longer in Docker");
+    require(query_text(raw_database, "SELECT status FROM database_deamon WHERE name = 'existing'") == "exited",
+            "Inventory refresh must update the state of existing containers");
+    require(query_text(raw_database, "SELECT status FROM database_deamon WHERE name = 'active'") == "running",
+            "Inventory refresh must add new containers with their current state");
+    require(query_text(raw_database, "SELECT status FROM database_deamon WHERE name = 'new'") == "not_found",
+            "Inventory refresh must mark retained stale rows as not found");
+    require(query_integer(raw_database, "SELECT importance FROM database_deamon WHERE name = 'existing'") == 3,
+            "Inventory refresh must preserve existing container metadata");
     sqlite3_close(raw_database);
 
     database.save_error_entry("1", {{2, "quoted \"error\"\nline"}});
@@ -223,13 +244,89 @@ void test_error_detector_handles_empty_and_multiple_messages() {
     require(detector.detect_string("FATAL ERROR TimeoutError OOMKilled SIGSEGV SIGKILL SIGABRT") == 2,
             "Multiple messages must accumulate to the maximum error score");
     require(detector.get_probability() == 1.0F, "The maximum score must be capped at one");
+
+    ErrorDetector suffix_detector;
+    suffix_detector.detect_string("CacheERROR");
+    require(suffix_detector.get_probability() > 0.0F,
+            "Known error suffixes must be detected in compound words");
+    ErrorDetector two_keyword_detector;
+    two_keyword_detector.detect_string("ERROR FATAL");
+    require(suffix_detector.get_probability() < two_keyword_detector.get_probability(),
+            "An exact match must not be counted again as a suffix match");
+
+    ErrorDetector unrelated_detector;
+    unrelated_detector.detect_string("Errorless");
+    require(unrelated_detector.get_probability() == 0.0F,
+            "Known error suffixes must not match when they are only word prefixes");
+}
+
+std::vector<std::string> make_error_logs(std::size_t match_count, std::size_t line_count = 20) {
+    std::vector<std::string> lines;
+    lines.reserve(line_count);
+    for (std::size_t index = 0; index < line_count; ++index) {
+        lines.push_back("clean-" + std::to_string(index));
+    }
+    for (std::size_t index = 0; index < match_count; ++index) {
+        lines[7 + index] = "ERROR line-" + std::to_string(7 + index);
+    }
+    return lines;
+}
+
+void test_error_context_uses_recent_match_and_score_window() {
+    ErrorDetector no_error_detector;
+    require(no_error_detector.select_error_context({"healthy", "still healthy"}).empty(),
+            "Logs without error matches must produce no error context");
+
+    ErrorDetector low_score_detector;
+    const auto low_score_context = low_score_detector.select_error_context(
+        {"ERROR newest", "clean middle", "FATAL older"});
+    require(low_score_context.size() == 1 && low_score_context.at(1) == "ERROR newest",
+            "A low score must still send only the most recent matching line");
+
+    ErrorDetector six_match_detector;
+    const auto six_match_context = six_match_detector.select_error_context(make_error_logs(6));
+    require(six_match_context.size() == 5 && six_match_context.at(1) == "clean-5" &&
+            six_match_context.at(3) == "ERROR line-7" && six_match_context.at(5) == "ERROR line-9",
+            "Six matches must include two neighboring lines on each side of the latest match");
+
+    ErrorDetector seven_match_detector;
+    const auto seven_match_context = seven_match_detector.select_error_context(make_error_logs(7));
+    require(seven_match_context.size() == 7 && seven_match_context.at(1) == "clean-4" &&
+            seven_match_context.at(4) == "ERROR line-7" && seven_match_context.at(7) == "ERROR line-10",
+            "Seven matches must include three neighboring lines on each side of the latest match");
+
+    ErrorDetector eight_match_detector;
+    const auto eight_match_context = eight_match_detector.select_error_context(make_error_logs(8));
+    require(eight_match_context.size() == 11 && eight_match_context.at(1) == "clean-2" &&
+            eight_match_context.at(6) == "ERROR line-7" && eight_match_context.at(11) == "ERROR line-12",
+            "Eight or more matches must include five neighboring lines on each side of the latest match");
+
+    std::vector<std::string> newest_edge_logs(6, "newest-edge-clean");
+    newest_edge_logs[0] = "ERROR ERROR ERROR ERROR ERROR ERROR";
+    ErrorDetector newest_edge_detector;
+    const auto newest_edge_context = newest_edge_detector.select_error_context(newest_edge_logs);
+    require(newest_edge_context.size() == 3 && newest_edge_context.at(1) == newest_edge_logs[0] &&
+            newest_edge_context.at(3) == newest_edge_logs[2],
+            "Context at the newest log edge must be clamped to available lines");
+
+    std::vector<std::string> oldest_edge_logs(6, "oldest-edge-clean");
+    oldest_edge_logs[5] = "ERROR ERROR ERROR ERROR ERROR ERROR";
+    ErrorDetector oldest_edge_detector;
+    const auto oldest_edge_context = oldest_edge_detector.select_error_context(oldest_edge_logs);
+    require(oldest_edge_context.size() == 3 && oldest_edge_context.at(1) == oldest_edge_logs[3] &&
+            oldest_edge_context.at(3) == oldest_edge_logs[5],
+            "Context at the oldest log edge must be clamped to available lines");
 }
 
 void create_mock_docker(const std::filesystem::path& directory) {
     const auto executable = directory / "docker";
     std::ofstream script(executable);
     script << "#!/bin/sh\n"
-              "if [ \"$1\" = \"ps\" ]; then printf 'alpha\\nbeta\\n'; exit 0; fi\n"
+              "if [ \"$1\" = \"ps\" ]; then "
+              "if [ \"$2\" != \"-a\" ]; then exit 18; fi; "
+              "if [ \"$4\" = '{{.Names}}|{{.State}}' ]; then "
+              "printf 'alpha|running\\nstopped-beta|exited\\n'; "
+              "else printf 'alpha|running\\nstopped-beta|exited\\n'; fi; exit 0; fi\n"
               "if [ \"$4\" = \"broken\" ]; then printf 'mock docker failure\\n' >&2; exit 17; fi\n"
               "if [ \"$4\" = \"empty\" ]; then exit 0; fi\n"
               "printf 'CRITICAL ERROR FATAL Exception Traceback OOMKilled SIGSEGV SIGKILL\\n'\n"
@@ -245,8 +342,12 @@ void test_docker_system_uses_command_output_and_checks_failures() {
     create_mock_docker(directory.file("."));
     PathOverride path(directory.file("."));
 
-    require(DockerSystem::get_container_names() == std::vector<std::string>({"alpha", "beta"}),
-            "Docker inventory must be parsed from command output");
+    const auto inventory = DockerSystem::get_container_inventory();
+    require(inventory.size() == 2 && inventory[0].name == "alpha" && inventory[0].status == "running" &&
+            inventory[1].name == "stopped-beta" && inventory[1].status == "exited",
+            "Docker inventory must include each container with its current state");
+    require(DockerSystem::get_container_names() == std::vector<std::string>({"alpha", "stopped-beta"}),
+            "Docker inventory must include stopped containers");
 
     DockerSystem docker("sample");
     docker.fill_stack_with_log();
@@ -282,19 +383,15 @@ void test_docker_log_analysis_persists_to_temporary_database() {
     Database database(database_path.string(), "database_deamon");
     DockerSystem docker("sample");
     docker.fill_stack_with_log();
-    ErrorDetector detector;
     std::vector<std::string> newest_first;
     while (!docker.get_stack().empty()) {
         std::string line = docker.get_stack().pop().get_data();
-        detector.detect_string(line);
         newest_first.push_back(std::move(line));
     }
+    ErrorDetector detector;
+    std::unordered_map<int, std::string> errors = detector.select_error_context(newest_first);
     require(detector.get_probability() == 1.0F, "The full Docker log should reach the maximum error score");
-
-    std::unordered_map<int, std::string> errors;
-    for (std::size_t index = 0; index < newest_first.size(); ++index) {
-        errors.emplace(static_cast<int>(index + 1), newest_first[index]);
-    }
+    require(errors.size() == newest_first.size(), "High-score context must include all available log lines");
     database.save_error_entry("1", errors);
 
     sqlite3* raw_database = nullptr;
@@ -369,6 +466,7 @@ int main() {
     test_stack_and_prefix_tree();
     test_database_reads_writes_and_failures();
     test_error_detector_handles_empty_and_multiple_messages();
+    test_error_context_uses_recent_match_and_score_window();
     test_docker_system_uses_command_output_and_checks_failures();
     test_docker_log_analysis_persists_to_temporary_database();
     test_server_port_handles_invalid_then_valid_requests();
