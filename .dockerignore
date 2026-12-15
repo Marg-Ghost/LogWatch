@@ -1,0 +1,11 @@
+.git
+.env
+.env.*
+!.env.example
+**/__pycache__/
+**/*.py[cod]
+**/build/
+**/cmake-build-*/
+cmake-build-debug/
+data/*.db*
+ai/VectorDB/croma_db/

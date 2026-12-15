@@ -1,15 +1,40 @@
 import asyncio
 import json
 import pathlib
+import subprocess
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
+
+from fastapi import HTTPException
+from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / "controller"))
 
 import server
+
+
+def local_request(client_host="127.0.0.1", origin="http://127.0.0.1:9000", host="127.0.0.1:9000"):
+    headers = [(b"host", host.encode("ascii"))]
+    if origin is not None:
+        headers.append((b"origin", origin.encode("ascii")))
+    return Request({
+        "type": "http",
+        "method": "POST",
+        "path": "/actions/test",
+        "raw_path": b"/actions/test",
+        "query_string": b"",
+        "root_path": "",
+        "http_version": "1.1",
+        "scheme": "http",
+        "server": ("127.0.0.1", 9000),
+        "client": (client_host, 12345),
+        "headers": headers,
+    })
 
 
 class ServerAssessmentTests(unittest.TestCase):
@@ -23,7 +48,7 @@ class ServerAssessmentTests(unittest.TestCase):
             "recommended_actions": ["Check database health"],
             "confidence": 0.9,
         }
-        with patch("check_client.request_container_check", return_value={"return_code": 1}) as check, \
+        with patch.object(server.CPP_CHECK_CLIENT, "request_container_check", return_value={"return_code": 1}) as check, \
                 patch.object(server, "_read_error_context", return_value=logs), \
                 patch("ai.ai_connect.send_error_message", return_value=assessment) as analyze:
             result = asyncio.run(server.request_container_type_1(42))
@@ -35,7 +60,7 @@ class ServerAssessmentTests(unittest.TestCase):
         self.assertEqual(result["assessment"], assessment)
 
     def test_clean_container_does_not_call_gemini(self):
-        with patch("check_client.request_container_check", return_value={"return_code": 0}), \
+        with patch.object(server.CPP_CHECK_CLIENT, "request_container_check", return_value={"return_code": 0}), \
                 patch("ai.ai_connect.send_error_message") as analyze:
             result = asyncio.run(server.request_container_type_1(42))
 
@@ -50,8 +75,208 @@ class ServerAssessmentTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "mapping of lines"):
                 server._read_error_context(42)
 
+    def test_assessment_failure_message_covers_both_ai_providers(self):
+        with patch.object(server.CPP_CHECK_CLIENT, "request_container_check", return_value={"return_code": 1}), \
+                patch.object(server, "_read_error_context", return_value={"1": "ERROR startup"}), \
+                patch("ai.ai_connect.send_error_message", side_effect=RuntimeError("provider unavailable")):
+            with self.assertRaises(HTTPException) as error:
+                asyncio.run(server.request_container_type_1(42))
+
+        self.assertEqual(error.exception.status_code, 502)
+        self.assertIn("AI_PROVIDER", error.exception.detail)
+
     def test_inventory_result_route_keeps_integer_status_handling(self):
         self.assertEqual(asyncio.run(server.answer_type2(0)), {"status": "no_changes"})
+
+
+class LocalActionsTests(unittest.TestCase):
+    def test_local_same_origin_request_is_allowed(self):
+        server._require_local_browser_request(local_request())
+
+    def test_non_loopback_request_is_rejected(self):
+        with self.assertRaises(HTTPException) as error:
+            server._require_local_browser_request(local_request(client_host="192.0.2.10"))
+
+        self.assertEqual(error.exception.status_code, 403)
+
+    def test_cross_origin_request_is_rejected(self):
+        with self.assertRaises(HTTPException) as error:
+            server._require_local_browser_request(local_request(origin="http://localhost:9000"))
+
+        self.assertEqual(error.exception.status_code, 403)
+
+    def test_malformed_origin_is_rejected(self):
+        with self.assertRaises(HTTPException) as error:
+            server._require_local_browser_request(local_request(origin="http://["))
+
+        self.assertEqual(error.exception.status_code, 403)
+
+    def test_git_pull_endpoint_rejects_non_local_request(self):
+        with patch.object(server, "_git_pull_repository") as pull, TestClient(
+                server.app,
+                base_url="http://127.0.0.1:9000",
+                client=("192.0.2.10", 12345),
+        ) as client:
+            response = client.post("/actions/git/pull", headers={"origin": "http://127.0.0.1:9000"})
+
+        self.assertEqual(response.status_code, 403)
+        pull.assert_not_called()
+
+    def test_git_pull_endpoint_runs_pull_outside_event_loop(self):
+        def pull():
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                in_event_loop = False
+            else:
+                in_event_loop = True
+            return {"in_event_loop": str(in_event_loop).lower()}
+
+        with patch.object(server, "_git_pull_repository", side_effect=pull), TestClient(
+                server.app,
+                base_url="http://127.0.0.1:9000",
+                client=("127.0.0.1", 12345),
+        ) as client:
+            response = client.post("/actions/git/pull", headers={"origin": "http://127.0.0.1:9000"})
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["in_event_loop"], "false")
+
+    def test_container_restart_endpoint_runs_restart_outside_event_loop(self):
+        running_loop = []
+
+        def restart(*arguments, **options):
+            try:
+                asyncio.get_running_loop()
+            except RuntimeError:
+                running_loop.append(False)
+            else:
+                running_loop.append(True)
+            return subprocess.CompletedProcess(arguments, 0, stdout="api-service\n", stderr="")
+
+        with patch.object(server.COMMON_DOCKER, "get_data_from_database", return_value={
+                "data": [{"id": 42, "name": "api-service", "status": "running"}]
+        }) as lookup, patch.object(server.subprocess, "run", side_effect=restart) as docker, TestClient(
+                server.app,
+                base_url="http://127.0.0.1:9000",
+                client=("127.0.0.1", 12345),
+        ) as client:
+            response = client.post(
+                "/actions/containers/42/restart",
+                headers={"origin": "http://127.0.0.1:9000"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        lookup.assert_called_once_with(["id", "name", "status"], "id", "42")
+        docker.assert_called_once_with(
+            ["docker", "restart", "--time=10", "api-service"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(running_loop, [False])
+        self.assertEqual(response.json()["name"], "api-service")
+
+    def test_git_pull_updates_from_a_local_remote(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            temporary_path = pathlib.Path(temporary_directory)
+            remote = temporary_path / "remote.git"
+            seed = temporary_path / "seed"
+            working_copy = temporary_path / "working-copy"
+
+            def git(*arguments, cwd=None):
+                return subprocess.run(
+                    ["git", *arguments], cwd=cwd, check=True, capture_output=True, text=True
+                )
+
+            git("init", "--bare", "--initial-branch=main", str(remote))
+            seed.mkdir()
+            git("init", "--initial-branch=main", cwd=seed)
+            git("config", "user.name", "LogWatch test", cwd=seed)
+            git("config", "user.email", "logwatch@example.invalid", cwd=seed)
+            (seed / "tracked.txt").write_text("initial\n", encoding="utf-8")
+            git("add", "tracked.txt", cwd=seed)
+            git("commit", "-m", "initial", cwd=seed)
+            git("remote", "add", "origin", str(remote), cwd=seed)
+            git("push", "-u", "origin", "main", cwd=seed)
+            git("clone", str(remote), str(working_copy))
+
+            (seed / "tracked.txt").write_text("updated remotely\n", encoding="utf-8")
+            git("commit", "-am", "remote update", cwd=seed)
+            git("push", "origin", "main", cwd=seed)
+
+            with patch.object(server, "ROOT", working_copy):
+                result = server._git_pull_repository()
+
+            self.assertEqual(result["status"], "updated")
+            self.assertEqual((working_copy / "tracked.txt").read_text(encoding="utf-8"), "updated remotely\n")
+
+    def test_git_pull_refuses_a_dirty_working_tree(self):
+        with tempfile.TemporaryDirectory() as temporary_directory:
+            working_copy = pathlib.Path(temporary_directory)
+            subprocess.run(["git", "init"], cwd=working_copy, check=True, capture_output=True, text=True)
+            (working_copy / "untracked.txt").write_text("keep me", encoding="utf-8")
+
+            with patch.object(server, "ROOT", working_copy):
+                with self.assertRaises(HTTPException) as error:
+                    server._git_pull_repository()
+
+        self.assertEqual(error.exception.status_code, 409)
+
+    def test_git_timeout_is_reported_as_gateway_timeout(self):
+        with patch.object(server.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 20)), \
+                patch.object(server, "ROOT", pathlib.Path("C:/repository")):
+            with self.assertRaises(HTTPException) as error:
+                server._git_pull_repository()
+
+        self.assertEqual(error.exception.status_code, 504)
+
+    def test_container_restart_resolves_id_and_uses_argument_list(self):
+        completed = subprocess.CompletedProcess(["docker"], 0, stdout="api-service\n", stderr="")
+        with patch.object(server.COMMON_DOCKER, "get_data_from_database", return_value={
+            "data": [{"id": 42, "name": "api-service", "status": "running"}]
+        }) as lookup, patch.object(server.subprocess, "run", return_value=completed) as run:
+            result = server._restart_docker_container(42)
+
+        lookup.assert_called_once_with(["id", "name", "status"], "id", "42")
+        run.assert_called_once_with(
+            ["docker", "restart", "--time=10", "api-service"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        self.assertEqual(result["name"], "api-service")
+
+    def test_container_restart_rejects_unknown_id_without_running_docker(self):
+        with patch.object(server.COMMON_DOCKER, "get_data_from_database", return_value={"data": []}), \
+                patch.object(server.subprocess, "run") as run:
+            with self.assertRaises(HTTPException) as error:
+                server._restart_docker_container(999)
+
+        self.assertEqual(error.exception.status_code, 404)
+        run.assert_not_called()
+
+    def test_container_restart_rejects_unsafe_stored_name(self):
+        with patch.object(server.COMMON_DOCKER, "get_data_from_database", return_value={
+            "data": [{"id": 42, "name": "--help;whoami", "status": "running"}]
+        }), patch.object(server.subprocess, "run") as run:
+            with self.assertRaises(HTTPException) as error:
+                server._restart_docker_container(42)
+
+        self.assertEqual(error.exception.status_code, 409)
+        run.assert_not_called()
+
+    def test_container_restart_reports_docker_failure(self):
+        failed = subprocess.CompletedProcess(["docker"], 1, stdout="", stderr="daemon unavailable")
+        with patch.object(server.COMMON_DOCKER, "get_data_from_database", return_value={
+            "data": [{"id": 42, "name": "api-service", "status": "running"}]
+        }), patch.object(server.subprocess, "run", return_value=failed):
+            with self.assertRaises(HTTPException) as error:
+                server._restart_docker_container(42)
+
+        self.assertEqual(error.exception.status_code, 502)
 
 
 if __name__ == "__main__":

@@ -1,17 +1,29 @@
 #external
 #Server
+import ipaddress
 import json
+import os
+import re
+import subprocess
+import sys
+from urllib.parse import urlsplit
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from starlette.concurrency import run_in_threadpool
 import uvicorn
 #System
 import pathlib
-from sys_intel.get_sys_info import Dashboard
-
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from sys_intel.get_sys_info import Dashboard
+from controller import check_client as CPP_CHECK_CLIENT
+
+
 WEBDIR = ROOT / "web"
 
 app = FastAPI()
@@ -60,6 +72,136 @@ def set_all_servers():
     names = dict_return["data"]
     return names
 
+
+def _require_local_browser_request(request: Request) -> None:
+    client = request.client
+    try:
+        client_is_local = client is not None and ipaddress.ip_address(client.host).is_loopback
+    except ValueError:
+        client_is_local = False
+
+    host = request.headers.get("host", "")
+    origin = request.headers.get("origin", "")
+    try:
+        parsed_origin = urlsplit(origin)
+        origin_host = parsed_origin.hostname
+        _ = parsed_origin.port
+    except ValueError as error:
+        raise HTTPException(status_code=403, detail="Local same-origin access is required for this action") from error
+    try:
+        origin_is_local = origin_host == "localhost" or (
+            origin_host is not None and ipaddress.ip_address(origin_host).is_loopback
+        )
+    except ValueError:
+        origin_is_local = False
+
+    if not (
+        client_is_local
+        and host
+        and origin
+        and parsed_origin.scheme == request.url.scheme
+        and parsed_origin.netloc.casefold() == host.casefold()
+        and parsed_origin.path in ("", "/")
+        and not parsed_origin.username
+        and not parsed_origin.password
+        and not parsed_origin.query
+        and not parsed_origin.fragment
+        and origin_is_local
+    ):
+        raise HTTPException(status_code=403, detail="Local same-origin access is required for this action")
+
+
+def _git_pull_repository() -> dict[str, str]:
+    environment = os.environ.copy()
+    environment["GIT_TERMINAL_PROMPT"] = "0"
+    environment["GCM_INTERACTIVE"] = "Never"
+
+    try:
+        status = subprocess.run(
+            ["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=normal"],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+            env=environment,
+        )
+        if status.returncode != 0:
+            raise HTTPException(status_code=503, detail="The project repository could not be checked")
+        if status.stdout.strip():
+            raise HTTPException(
+                status_code=409,
+                detail="Git pull cancelled: commit or remove local changes before pulling",
+            )
+
+        result = subprocess.run(
+            ["git", "-C", str(ROOT), "pull", "--ff-only"],
+            capture_output=True,
+            text=True,
+            timeout=60,
+            check=False,
+            env=environment,
+        )
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=503, detail="Git is not installed or is not available on PATH") from error
+    except subprocess.TimeoutExpired as error:
+        raise HTTPException(status_code=504, detail="Git pull timed out") from error
+
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "Git pull failed").strip()[:500]
+        raise HTTPException(status_code=502, detail=f"Git pull failed: {detail}")
+    return {"status": "updated", "message": result.stdout.strip() or "Repository is already up to date"}
+
+
+def _restart_docker_container(container_id: int) -> dict[str, str | int]:
+    if isinstance(container_id, bool) or not isinstance(container_id, int) or container_id <= 0:
+        raise HTTPException(status_code=400, detail="Container id must be a positive integer")
+
+    try:
+        records = COMMON_DOCKER.get_data_from_database(["id", "name", "status"], "id", str(container_id))
+    except (OSError, RuntimeError, ValueError) as error:
+        raise HTTPException(status_code=503, detail="Container inventory is unavailable") from error
+
+    containers = records.get("data", []) if isinstance(records, dict) else []
+    if len(containers) != 1 or containers[0].get("id") != container_id:
+        raise HTTPException(status_code=404, detail="Container was not found in the inventory")
+
+    container = containers[0]
+    name = container.get("name")
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name):
+        raise HTTPException(status_code=409, detail="The stored Docker container name is invalid")
+    if str(container.get("status", "")).casefold() == "not_found":
+        raise HTTPException(status_code=409, detail="Container is no longer present in Docker")
+
+    try:
+        result = subprocess.run(
+            ["docker", "restart", "--time=10", name],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=503, detail="Docker CLI is not installed or is not available on PATH") from error
+    except subprocess.TimeoutExpired as error:
+        raise HTTPException(status_code=504, detail="Docker container restart timed out") from error
+
+    if result.returncode != 0:
+        detail = (result.stderr or result.stdout or "Docker restart failed").strip()[:500]
+        raise HTTPException(status_code=502, detail=f"Docker restart failed: {detail}")
+    return {"id": container_id, "name": name, "message": f"Container {name} restarted successfully"}
+
+
+@app.post("/actions/git/pull")
+async def pull_repository(request: Request) -> dict[str, str]:
+    _require_local_browser_request(request)
+    return await run_in_threadpool(_git_pull_repository)
+
+
+@app.post("/actions/containers/{container_id}/restart")
+async def restart_container(container_id: int, request: Request) -> dict[str, str | int]:
+    _require_local_browser_request(request)
+    return await run_in_threadpool(_restart_docker_container, container_id)
+
 ##########################################################
 #Backend
 ##########################################################
@@ -76,16 +218,14 @@ def set_all_servers():
 @app.get("/server_status/basic/reqeust_type_1")
 @app.post("/server_status/basic/request_type_1")
 async def request_type_1():
-    from check_client import reqeust_type_1
-    results = reqeust_type_1()
+    results = CPP_CHECK_CLIENT.reqeust_type_1()
     if any(not result.get("ok") for result in results):
         raise HTTPException(status_code=502, detail={"results": results})
     return {"results": results}
 
 @app.api_route("/server_status/basic/request_type_2", methods=["GET", "POST"])
 async def request_type_2():
-    from check_client import reqeust_type_2
-    result = reqeust_type_2()
+    result = CPP_CHECK_CLIENT.reqeust_type_2()
     if not result.get("ok"):
         raise HTTPException(status_code=502, detail=result)
     return result
@@ -105,10 +245,8 @@ def _read_error_context(container_id: int) -> dict[str, str]:
 
 @app.post("/server_status/basic/request_type_1/{container_id}")
 async def request_container_type_1(container_id: int):
-    from check_client import request_container_check
-
     try:
-        result = request_container_check(container_id)
+        result = CPP_CHECK_CLIENT.request_container_check(container_id)
     except (OSError, RuntimeError, ValueError) as error:
         raise HTTPException(status_code=502, detail=f"Container check failed: {error}") from error
 
@@ -124,7 +262,7 @@ async def request_container_type_1(container_id: int):
     except Exception as error:
         raise HTTPException(
             status_code=502,
-            detail="Error assessment failed; verify Gemini configuration and check server logs.",
+            detail="Error assessment failed; verify AI_PROVIDER and the selected provider configuration, then check server logs.",
         ) from error
 
     return {
@@ -151,7 +289,7 @@ async def answer_type_1(id: int, return_code: int):
     except Exception as error:
         raise HTTPException(
             status_code=502,
-            detail="Error assessment failed; verify Gemini configuration and check server logs.",
+            detail="Error assessment failed; verify AI_PROVIDER and the selected provider configuration, then check server logs.",
         ) from error
     return {"id": id, "assessment": assessment, "solution": assessment["summary"]}
 

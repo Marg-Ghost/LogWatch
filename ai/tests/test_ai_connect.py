@@ -31,7 +31,7 @@ class AIConnectTests(unittest.TestCase):
             "confidence": 0.9,
         }
         with patch.object(ai_connect, "_retrieve_context", return_value=["Relevant RAG entry"]) as retrieve, \
-                patch.object(ai_connect, "request_ai_gemini", return_value=json.dumps(response)) as generate:
+                patch.object(ai_connect, "request_ai", return_value=json.dumps(response)) as generate:
             result = ai_connect.send_error_message({"1": "ERROR database", "2": "FATAL startup"})
 
         self.assertEqual(retrieve.call_count, 1)
@@ -40,6 +40,62 @@ class AIConnectTests(unittest.TestCase):
         self.assertEqual(generate.call_count, 1)
         self.assertIn("Relevant RAG entry", generate.call_args.args[0])
         self.assertEqual(result, response)
+
+    def test_request_ai_dispatches_to_the_selected_provider(self):
+        with patch.dict(os.environ, {"AI_PROVIDER": "ollama"}), \
+                patch.object(ai_connect, "request_ai_ollama", return_value="ollama response") as ollama, \
+                patch.object(ai_connect, "request_ai_gemini") as gemini:
+            self.assertEqual(ai_connect.request_ai("prompt"), "ollama response")
+
+        ollama.assert_called_once_with("prompt")
+        gemini.assert_not_called()
+
+    def test_request_ai_rejects_an_unknown_provider(self):
+        with patch.dict(os.environ, {"AI_PROVIDER": "unknown"}):
+            with self.assertRaisesRegex(RuntimeError, "AI_PROVIDER"):
+                ai_connect.request_ai("prompt")
+
+    def test_request_ai_defaults_to_gemini(self):
+        with patch.dict(os.environ, {"AI_PROVIDER": "gemini"}), \
+                patch.object(ai_connect, "request_ai_gemini", return_value="gemini response") as gemini, \
+                patch.object(ai_connect, "request_ai_ollama") as ollama:
+            self.assertEqual(ai_connect.request_ai("prompt"), "gemini response")
+
+        gemini.assert_called_once_with("prompt")
+        ollama.assert_not_called()
+
+    def test_ollama_request_sends_json_payload_and_returns_response(self):
+        response = Mock()
+        response.read.return_value = b'{"response":"{}"}'
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        with patch.dict(os.environ, {"OLLAMA_BASE_URL": "http://ollama:11434", "OLLAMA_MODEL": "llama3.1"}), \
+                patch.object(ai_connect, "urlopen", return_value=response) as urlopen:
+            result = ai_connect.request_ai_ollama("combined prompt")
+
+        request = urlopen.call_args.args[0]
+        self.assertEqual(request.full_url, "http://ollama:11434/api/generate")
+        self.assertEqual(json.loads(request.data), {
+            "model": "llama3.1",
+            "prompt": "combined prompt",
+            "stream": False,
+            "format": "json",
+            "options": {"temperature": 0.2},
+        })
+        self.assertEqual(result, "{}")
+
+    def test_ollama_response_errors_name_the_provider(self):
+        with self.assertRaisesRegex(RuntimeError, "Ollama"):
+            ai_connect._parse_assessment("not json", provider="Ollama")
+
+    def test_ollama_rejects_a_malformed_response_envelope(self):
+        response = Mock()
+        response.read.return_value = b'{"response":null}'
+        response.__enter__ = Mock(return_value=response)
+        response.__exit__ = Mock(return_value=False)
+        with patch.object(ai_connect, "urlopen", return_value=response):
+            with self.assertRaisesRegex(RuntimeError, "Ollama returned an invalid"):
+                ai_connect.request_ai_ollama("prompt")
 
     def test_empty_rag_collections_return_no_context(self):
         class EmptyCollection:

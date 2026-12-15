@@ -94,18 +94,29 @@ Each dashboard container card can trigger
 `POST /server_status/basic/request_type_1/{container_id}`. The controller sends one
 type-1 TCP request, reads the saved error lines as a single incident context,
 retrieves matching documents from ChromaDB, and submits that combined context
-once to Gemini. Gemini returns a validated severity score, label, summary,
-possible causes, suggested actions, and confidence. Empty RAG collections are
-valid; the prompt notes that no RAG documents were found. The 0–10 severity is
-an LLM assessment, not a statistically calibrated probability.
+once to the provider selected with `AI_PROVIDER`. Gemini and Ollama both return
+a validated severity score, label, summary, possible causes, suggested actions,
+and confidence. Empty RAG collections are valid; the prompt notes that no RAG
+documents were found. The 0–10 severity is an LLM assessment, not a
+statistically calibrated probability.
 
-The Docker log excerpt is transmitted to Google's Gemini API when this action
-is used. Logs can contain credentials, tokens, personal information, or other
-sensitive data; do not submit such logs without first applying an appropriate
-redaction policy. Configure `GEMINI_API_KEY` as an environment variable for
-the FastAPI process. Install the AI dependencies from the repository root with
-`python -m pip install -r ai/requirements.txt`. The application does not load a
-`.env` file.
+Start the container stack from the repository root with `bash start.sh ollama`
+or `bash start.sh gemini`. Ollama uses the `llama3.1` model by default; the
+first start downloads several gigabytes into the persistent `ollama-data`
+volume. Override it by setting `OLLAMA_MODEL` in the shell before running the
+script. Ollama runs inside the Compose network
+and does not publish its API port on the host. Gemini uses
+`GEMINI_MODEL` (default `gemini-2.5-flash`) and requires `GEMINI_API_KEY` in the
+Compose environment, commonly set in a root `.env` file. The application does
+not load `.env` itself. For local Python installation, install the AI
+dependencies from the repository root with
+`python -m pip install -r ai/requirements.txt`.
+
+With Ollama, Docker logs are sent to the local Ollama container for inference.
+With Gemini, the log excerpt is transmitted to Google's Gemini API. Logs can
+contain credentials, tokens, personal information, or other sensitive data; do
+not submit such logs externally without first applying an appropriate
+redaction policy.
 
 `.aiignore` excludes `.env` files from AI context where the integrated AI
 client honors that convention. It is not an operating-system access control
@@ -113,27 +124,39 @@ and does not prevent arbitrary tools or commands from reading files. For a
 hard restriction, run the agent under a separate OS account or use filesystem
 ACLs that deny access; keep `.env` ignored by Git as well.
 
-### Wenn die Prozesse später in Docker laufen
+### Docker Compose
 
-Der aktuelle Socket bindet absichtlich nur `127.0.0.1`. Damit können FastAPI
-und C++ auf demselben Host kommunizieren, aber zwei getrennte Compose-Services
-können sich so nicht erreichen. Für getrennte Services müssen Bind-Adresse und
-Controller-Zielhost konfigurierbar gemacht werden; nur dann kann der Controller
-`checker:9876` verwenden. Der Socket-Port muss nicht auf dem Host veröffentlicht
-werden, und nur der Web-Port `9000` sollte für den Browser erreichbar sein.
+`compose.yaml` startet FastAPI und den C++-Checker in einem Container. Das
+bewahrt den vorhandenen Loopback-Socket `127.0.0.1:9876`, ohne den Checker-Port
+auf dem Host zu veröffentlichen. Der Entrypoint initialisiert die SQLite-Datei,
+startet beide Prozesse und beendet den Container, falls einer der Prozesse
+ausfällt. Compose verwendet eine Restart-Policy und einen HTTP-Healthcheck.
 
-Die SQLite-Datei sollte über ein gemeinsames Volume erreichbar sein, bis eine
-eigene Datenbank eingeführt wird. Langfristig sollte Python allein in SQLite
-schreiben und C++ Ergebnisse an Python zurückgeben. Falls C++ den Docker-Daemon
-über `/var/run/docker.sock` anspricht, braucht der Checker Zugriff auf diesen
-Socket; dieser Zugriff kann dem Container weitreichende Kontrolle über den
-Host-Docker geben und sollte nur für einen vertrauenswürdigen lokalen Betrieb
-aktiviert werden. `sudo` aus den aktuellen Bash-Skripten ist dafür kein
-geeigneter Container-Startmechanismus.
+Das Image wird mit CMake aus `check_client/CMakeLists.txt` gebaut und führt die
+C++-Tests während des Image-Builds aus. Es installiert außerdem FastAPI,
+Uvicorn, `psutil` sowie die AI-Abhängigkeiten aus den Requirements-Dateien.
+Die SQLite-Datei unter `/data/Docker.db` und die Chroma-Sammlung liegen auf
+separaten benannten Volumes. Die lokale `data/Docker.db` wird nicht ins Image
+kopiert.
 
-Compose mit Healthchecks und Restart-Policies ist für den dauerhaften Betrieb
-passender als ein Bash-Skript, das mehrere Hintergrundprozesse startet. Die
-CMake-Build-Konfiguration ist in `check_client/CMakeLists.txt` festgelegt.
+Der Checker und die Aktion zum Neustarten eines Containers benötigen die
+Docker-CLI und `/var/run/docker.sock` vom Host. Der Socket-Zugriff gibt dem
+Container weitreichende Kontrolle über den Host-Docker; ein `:ro`-Mount würde
+diese API-Berechtigung nicht sicher einschränken. Der Compose-Port wird nur an
+`127.0.0.1` des Hosts gebunden. Die Webanwendung hat keine Anmeldung, daher nur
+lokal und mit vertrauenswürdigen Personen verwenden.
+
+`GEMINI_API_KEY` kann in einer Root-`.env` gesetzt werden; Compose reicht den
+Wert an den FastAPI-Prozess weiter. Der gewünschte Anbieter wird mit
+`bash start.sh gemini` oder `bash start.sh ollama` ausgewählt. Das Skript startet
+bei Ollama den optionalen Dienst, wartet auf dessen Bereitschaft, lädt das
+konfigurierte Modell (Standard `llama3.1`) und startet anschließend LogWatch.
+Das Modell bleibt im benannten Volume `ollama-data` erhalten. Bei Gemini wird
+ein laufender Ollama-Dienst gestoppt. Die `.env` wird nicht ins Image kopiert.
+Das Image enthält keine Git-Metadaten, weshalb **Pull latest changes** darin
+nicht funktioniert. Änderungen werden über einen Neubau mit
+`bash start.sh gemini` oder `bash start.sh ollama` ausgerollt. Zum Starten und
+zu den persistierten Daten siehe `docs/README.md`.
 
 ### C++-Build auf Debian
 

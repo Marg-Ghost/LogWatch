@@ -135,6 +135,7 @@ function show_container_details(container) {
     }
 
     document.getElementById("detail-title").textContent = container.name || `Container ${container.id}`;
+    document.getElementById("container-action-status").textContent = "";
     render_selected_error();
     detailsPanel.hidden = false;
 }
@@ -217,8 +218,79 @@ async function refresh_inventory() {
     }
 }
 
+async function pull_repository() {
+    const button = document.getElementById("pull-repository");
+    if (!window.confirm("Pull latest changes into the project? This will not restart or deploy the application.")) {
+        return;
+    }
+
+    button.disabled = true;
+    loadStatus.textContent = "Pulling project changes...";
+    try {
+        const response = await fetch("/actions/git/pull", {method: "POST"});
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(typeof result.detail === "string" ? result.detail : `Request failed (${response.status})`);
+        }
+        loadStatus.textContent = `Pull complete; the app was not restarted. ${result.message}`;
+    } catch (error) {
+        loadStatus.textContent = `Pull failed: ${error.message}`;
+    } finally {
+        button.disabled = false;
+    }
+}
+
+async function restart_selected_container() {
+    if (!selectedContainer) {
+        return;
+    }
+    const container = selectedContainer;
+    const button = document.getElementById("restart-container");
+    const status = document.getElementById("container-action-status");
+    const name = container.name || `Container ${container.id}`;
+    if (!window.confirm(`Restart ${name}? This briefly interrupts the container.`)) {
+        return;
+    }
+
+    button.disabled = true;
+    status.textContent = `Restarting ${name}...`;
+    const setCompletionStatus = (message) => {
+        if (selectedContainer && String(selectedContainer.id) === String(container.id) && !detailsPanel.hidden) {
+            status.textContent = message;
+        } else {
+            loadStatus.textContent = message;
+        }
+    };
+    try {
+        const response = await fetch(`/actions/containers/${encodeURIComponent(container.id)}/restart`, {
+            method: "POST"
+        });
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(typeof result.detail === "string" ? result.detail : `Request failed (${response.status})`);
+        }
+
+        const assessment = container.assessment;
+        await load_all_server();
+        const refreshedContainer = containers.find((item) => String(item.id) === String(container.id));
+        const isRestartedContainerSelected = selectedContainer &&
+            String(selectedContainer.id) === String(container.id) && !detailsPanel.hidden;
+        if (refreshedContainer && isRestartedContainerSelected) {
+            refreshedContainer.assessment = assessment;
+            show_container_details(refreshedContainer);
+        }
+        setCompletionStatus(result.message);
+    } catch (error) {
+        setCompletionStatus(`Restart failed: ${error.message}`);
+    } finally {
+        button.disabled = false;
+    }
+}
+
 document.getElementById("refresh-inventory").addEventListener("click", refresh_inventory);
+document.getElementById("pull-repository").addEventListener("click", pull_repository);
 document.getElementById("reload").addEventListener("click", load_all_server);
+document.getElementById("restart-container").addEventListener("click", restart_selected_container);
 document.getElementById("close-details").addEventListener("click", () => {
     detailsPanel.hidden = true;
 });

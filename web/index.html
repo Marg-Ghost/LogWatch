@@ -24,6 +24,7 @@
             <div class="toolbar">
                 <span id="load-status" role="status" aria-live="polite"></span>
                 <button id="refresh-inventory" type="button">Refresh inventory</button>
+                <button id="pull-repository" type="button">Pull latest changes</button>
                 <button id="reload" type="button">Reload</button>
             </div>
         </header>
@@ -48,6 +49,10 @@
         <section class="solution-viewer" aria-label="AI solution">
             <p id="assessment-rating"></p>
             <p id="solution-text"></p>
+        </section>
+        <section class="container-repair-controls" aria-label="Container actions">
+            <button id="restart-container" type="button">Restart container</button>
+            <p id="container-action-status" role="status" aria-live="polite"></p>
         </section>
     </aside>
     <div class="right-rail" aria-hidden="true">vvvvv</div>

@@ -85,5 +85,87 @@ txt1 --> Docker-Client
 txt2 --> Logs
 Klasse1 --> sharedErrorDB
 
+```
 
 
+
+
+
+
+
+
+
+## Lokaler Start und Aktionen
+
+Im Projektverzeichnis kann die Oberfläche mit `python controller/server.py` gestartet werden. Der Controller bindet standardmäßig an `127.0.0.1:9000`; für die Containerprüfung wird zusätzlich der C++-Dienst benötigt.
+
+Die Oberfläche bietet zwei lokale Aktionen:
+
+- **Pull latest changes** fragt das im Projekt konfigurierte Git-Upstream-Repository mit `git pull --ff-only` ab. Der Pull wird abgelehnt, sobald getrackte oder nicht ignorierte ungetrackte Änderungen vorliegen. Ein erfolgreicher Pull installiert nichts und startet oder deployt die Anwendung nicht neu.
+- **Restart container** ist im Detailfenster verfügbar und erfordert eine Bestätigung. Der Controller löst die ausgewählte Datenbank-ID auf einen gespeicherten Container-Namen auf und ruft anschließend den Docker-CLI-Neustart auf.
+
+Beide Aktionen sind auf Loopback-Verbindungen mit passendem Browser-Origin begrenzt. Es gibt noch keine Anmeldung oder Rollenverwaltung: Port `9000` deshalb nicht öffentlich freigeben und die Anwendung nicht hinter einem Proxy betreiben, der den lokalen Zugriffsschutz umgeht. Der Git-Pull verändert den Projektquellcode; ein Container-Neustart unterbricht den Dienst kurzzeitig. Für den Neustart braucht der Controller Zugriff auf die Docker-CLI und den Docker-Daemon.
+
+## Start mit Docker Compose
+
+Docker Compose startet FastAPI und den C++-Checker gemeinsam in einem Container,
+damit der bestehende TCP-Socket auf `127.0.0.1:9876` unverändert funktioniert.
+Der Controller ist im Container auf Port `9000` erreichbar; Compose veröffentlicht
+ihn standardmäßig ausschließlich auf `127.0.0.1:9000` des Hosts.
+
+Wähle den KI-Anbieter beim Start über das Skript im Repository-Root:
+
+```bash
+bash start.sh ollama
+```
+
+Beim ersten Ollama-Start lädt das Skript das Modell `llama3.1` herunter. Der
+Download ist mehrere Gigabyte groß und braucht ausreichend Speicherplatz und
+Arbeitsspeicher. Das Modell wird im benannten Volume `ollama-data` gespeichert;
+bei späteren Starts wird es nicht erneut heruntergeladen.
+
+Für Gemini:
+
+```bash
+bash start.sh gemini
+```
+
+Lege für Gemini im Repository-Root eine `.env` mit deinem API-Schlüssel an:
+
+```dotenv
+GEMINI_API_KEY=dein-gemini-api-schluessel
+LOGWATCH_PORT=9000
+```
+
+Das Skript baut das LogWatch-Image bei Bedarf und startet den Dienst im
+Hintergrund. Bei Gemini wird ein laufender Ollama-Dienst gestoppt; seine
+Modelldaten bleiben im Volume erhalten. Modell und Gemini-Variante lassen sich
+über `OLLAMA_MODEL` (Standard `llama3.1`) und `GEMINI_MODEL` (Standard
+`gemini-2.5-flash`) überschreiben. Das Skript setzt `AI_PROVIDER` passend zum
+gewählten Startbefehl. Für ein anderes Ollama-Modell setze `OLLAMA_MODEL` in
+der Shell vor dem Start, zum Beispiel `OLLAMA_MODEL=llama3.2 bash start.sh ollama`.
+
+Die SQLite-Datenbank und die Chroma-Daten liegen in getrennten benannten
+Volumes und bleiben bei Container-Neuerstellung erhalten. Der Start legt das
+SQLite-Schema mit `CREATE TABLE IF NOT EXISTS` an und löscht keine vorhandenen
+Datensätze. `docker compose logs -f logwatch` zeigt die Prozessprotokolle;
+`docker compose down` entfernt die Container, lässt die Daten-Volumes aber
+bestehen. Das Ollama-Modell wird nur mit `docker compose down -v` gelöscht.
+
+Der Compose-Service bindet `/var/run/docker.sock` ein und enthält die Docker-CLI,
+damit Checker und lokale Container-Neustarts den Host-Docker erreichen. Zugriff
+auf diesen Socket ermöglicht weitreichende Kontrolle über den Host-Docker und
+ist keine schreibgeschützte oder isolierte Berechtigung. Verwende Compose daher
+nur lokal mit vertrauenswürdigen Personen und veröffentliche den Web-Port nicht
+öffentlich. Die Ollama-API ist nur im internen Compose-Netzwerk erreichbar und
+wird nicht auf einen Host-Port veröffentlicht. Bei Nutzung von Ollama werden
+Docker-Logs zur Auswertung an den lokalen Ollama-Dienst und nicht an Gemini
+gesendet. Bei Gemini werden die Logs an Googles Gemini-API übertragen; sie
+können Tokens, Passwörter oder personenbezogene Daten enthalten. Wende vor einer
+externen Übertragung eine angemessene Schwärzungsrichtlinie an. Die `.env` wird
+nicht ins Image kopiert; halte sie weiterhin aus Git heraus.
+
+Das Image enthält keine Git-Metadaten. **Pull latest changes** ist deshalb im
+Compose-Betrieb nicht zum Aktualisieren des Images geeignet; baue und starte die
+aktuelle Version stattdessen mit `bash start.sh gemini` oder
+`bash start.sh ollama` neu.

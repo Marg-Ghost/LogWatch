@@ -5,6 +5,7 @@ import unittest
 from contextlib import redirect_stderr
 from io import StringIO
 from pathlib import Path
+from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 
@@ -78,10 +79,44 @@ class SharedDatabaseTests(unittest.TestCase):
             Database(str(missing_path), "database_deamon").get_docker_container_data()
         self.assertFalse(missing_path.exists())
 
-    def test_checker_requests_fail_explicitly_until_phase_two(self) -> None:
-        for request in (reqeust_type_1, reqeust_type_2):
-            with self.subTest(request=request.__name__), self.assertRaisesRegex(RuntimeError, "deferred to phase 2"):
-                request()
+    def test_checker_type_1_reads_shared_database_and_orders_requests_by_importance(self) -> None:
+        connection = sqlite3.connect(self.database_path)
+        try:
+            connection.executemany(
+                "INSERT INTO database_deamon (name, status, importance, type) VALUES (?, ?, ?, ?)",
+                [
+                    ("low", "running", 2, "container"),
+                    ("critical", "running", 5, "container"),
+                    ("high", "running", 4, "container"),
+                ],
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        requests = []
+
+        def send_request(payload):
+            requests.append(payload)
+            return {"ok": True, **payload}
+
+        with patch("data.get_data.get_database_path", return_value=self.database_path), \
+                patch("controller.check_client._send_request", side_effect=send_request):
+            results = reqeust_type_1()
+
+        self.assertEqual(requests, [
+            {"id": 2, "type": 1},
+            {"id": 3, "type": 1},
+            {"id": 1, "type": 1},
+        ])
+        self.assertEqual(results, [{"ok": True, **request} for request in requests])
+
+    def test_checker_type_2_sends_inventory_refresh_request(self) -> None:
+        with patch("controller.check_client._send_request", return_value={"ok": True, "type": 2}) as send_request:
+            result = reqeust_type_2()
+
+        send_request.assert_called_once_with({"id": 0, "type": 2})
+        self.assertEqual(result, {"ok": True, "type": 2})
 
     def test_fastapi_starts_and_reads_the_initialized_database(self) -> None:
         previous_database = server_module.COMMON_DOCKER
@@ -90,6 +125,9 @@ class SharedDatabaseTests(unittest.TestCase):
             with TestClient(app) as client:
                 self.assertEqual(client.get("/").status_code, 200)
                 self.assertEqual(client.get("/load_all_servers").status_code, 200)
+                script_response = client.get("/web/main.js")
+                self.assertEqual(script_response.status_code, 200)
+                self.assertIn("isRestartedContainerSelected", script_response.text)
         finally:
             server_module.COMMON_DOCKER = previous_database
 
