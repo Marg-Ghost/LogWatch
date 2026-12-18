@@ -155,6 +155,14 @@ enthält den ausgewählten Anbieter und die Fehlerursache. Der konfigurierte
 Gemini-Schlüssel und die Ollama-URL werden dort redigiert; im Browser bleibt die
 Fehlermeldung allgemein und enthält keine Zugangsdaten.
 
+Der Button führt zuerst den C++-Logcheck aus. Gemini wird nur aufgerufen, wenn
+der Checker in den letzten zehn Logzeilen mindestens ein bekanntes
+Fehler-Schlüsselwort findet. Andernfalls zeigt die Oberfläche ausdrücklich an,
+dass keine Schlüsselwörter gefunden und deshalb keine AI-Auswertung
+angefordert wurde. Im Dashboard sind beendete (`exited`) Container zunächst
+ausgeblendet; über **Show exited containers** lassen sie sich einblenden.
+Dadurch werden Container weder gelöscht noch aus Docker entfernt.
+
 Die SQLite-Datenbank und die Chroma-Daten liegen in getrennten benannten
 Volumes und bleiben bei Container-Neuerstellung erhalten. Der Start legt das
 SQLite-Schema mit `CREATE TABLE IF NOT EXISTS` an. Beim Start des Checkers und

@@ -115,6 +115,15 @@ main {
     gap: 12px;
 }
 
+.show-exited-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    color: #d0d0d0;
+    font-size: 13px;
+    white-space: nowrap;
+}
+
 #load-status {
     color: #d0d0d0;
     font-size: 13px;

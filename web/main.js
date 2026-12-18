@@ -55,6 +55,12 @@ function restore_cached_assessment(container) {
     }
 }
 
+function get_visible_containers(allContainers, showExited) {
+    return allContainers.filter((container) =>
+        showExited || String(container.status || "").toLowerCase() !== "exited"
+    );
+}
+
 async function load_all_server(){
     loadStatus.textContent = "Loading...";
     try {
@@ -67,13 +73,16 @@ async function load_all_server(){
             throw new Error("The server returned an invalid container list");
         }
 
-        containers = data.data;
+        const showExited = document.getElementById("show-exited-containers").checked;
+        containers = get_visible_containers(data.data, showExited);
         containers.forEach(restore_cached_assessment);
         containerList.replaceChildren();
         if (containers.length === 0) {
             const message = document.createElement("p");
             message.className = "state-message";
-            message.textContent = "No Docker-Container found.";
+            message.textContent = data.data.length > 0 ?
+                "No containers to show. Enable “Show exited containers” to include stopped containers." :
+                "No Docker containers found.";
             containerList.appendChild(message);
         }
 
@@ -116,7 +125,7 @@ async function load_all_server(){
             const checkButton = document.createElement("button");
             checkButton.type = "button";
             checkButton.className = "check-container";
-            checkButton.textContent = "Check errors with AI";
+            checkButton.textContent = "Check logs (AI if errors are detected)";
             const checkStatus = document.createElement("span");
             checkStatus.className = "check-status";
             checkStatus.setAttribute("role", "status");
@@ -135,7 +144,9 @@ async function load_all_server(){
             containerList.appendChild(card);
         }
 
-        loadStatus.textContent = `${containers.length} containers loaded`;
+        const hiddenExitedCount = data.data.length - containers.length;
+        loadStatus.textContent = `${containers.length} containers loaded` +
+            (hiddenExitedCount > 0 ? ` (${hiddenExitedCount} exited hidden)` : "");
     } catch (error) {
         containerList.replaceChildren();
         const message = document.createElement("p");
@@ -211,8 +222,9 @@ function render_selected_error() {
     const assessment = selectedContainer.assessment;
     assessmentRating.textContent = assessment ?
         `Severity: ${assessment.severity_score}/10 — ${assessment.severity_label} (confidence ${Math.round(assessment.confidence * 100)}%)` :
-        (selectedErrors.length === 0 ? "No error assessment needed." :
-            "No AI assessment is saved for these errors. Select ‘Check errors with AI’ to request one.");
+        (selectedErrors.length === 0 ?
+            (selectedContainer.lastCheckNoMatches ? "No AI assessment was requested." : "No AI assessment has been requested yet.") :
+            "No AI assessment is saved for these errors. Select ‘Check logs (AI if errors are detected)’ to request one.");
     const assessmentDetails = assessment ? [
         assessment.summary,
         assessment.root_causes.length ? `Possible causes:\n- ${assessment.root_causes.join("\n- ")}` : "",
@@ -220,7 +232,11 @@ function render_selected_error() {
     ].filter(Boolean).join("\n\n") : "";
     document.getElementById("solution-text").textContent = assessmentDetails ||
         selectedContainer.solution || selectedContainer.ai_answer ||
-        "If the analysis request fails, check the status beside the button and the server logs. Gemini requires GEMINI_API_KEY; Ollama requires a running service and an installed model.";
+        (selectedErrors.length === 0 && selectedContainer.lastCheckNoMatches ?
+            "The log checker found no matching error keywords, so AI was not called." :
+            (selectedErrors.length === 0 ?
+                "Select ‘Check logs (AI if errors are detected)’ to scan this container." :
+                "If the analysis request fails, check the status beside the button and the server logs. Gemini requires GEMINI_API_KEY; Ollama requires a running service and an installed model."));
 }
 
 async function check_container(container, button, status) {
@@ -241,8 +257,10 @@ async function check_container(container, button, status) {
         await load_all_server();
         const refreshedContainer = containers.find((item) => String(item.id) === String(container.id)) || container;
         refreshedContainer.assessment = result.assessment;
+        refreshedContainer.lastCheckNoMatches = result.return_code === 0;
         show_container_details(refreshedContainer);
-        status.textContent = result.return_code === 0 ? "No errors detected." : "Assessment complete.";
+        status.textContent = result.return_code === 0 ?
+            "No matching error keywords found; AI was not called." : "Assessment complete.";
     } catch (error) {
         status.textContent = `Check failed: ${error.message}`;
     } finally {
@@ -343,6 +361,7 @@ document.getElementById("refresh-inventory").addEventListener("click", refresh_i
 document.getElementById("pull-repository").addEventListener("click", pull_repository);
 document.getElementById("reload").addEventListener("click", load_all_server);
 document.getElementById("restart-container").addEventListener("click", restart_selected_container);
+document.getElementById("show-exited-containers").addEventListener("change", load_all_server);
 document.getElementById("close-details").addEventListener("click", () => {
     detailsPanel.hidden = true;
 });

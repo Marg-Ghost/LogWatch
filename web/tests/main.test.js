@@ -55,7 +55,7 @@ function load_main_script() {
     const context = {document, sessionStorage};
     let source = fs.readFileSync(path.join(__dirname, "..", "main.js"), "utf8");
     source = source.replace(/\nrefresh_inventory\(\);\s*$/, "");
-    source += "\nglobalThis.testHooks = {restore_cached_assessment, show_container_details, store_ai_assessment};";
+    source += "\nglobalThis.testHooks = {get_visible_containers, restore_cached_assessment, show_container_details, store_ai_assessment};";
     vm.runInNewContext(source, context);
     return {elements, sessionStorage, hooks: context.testHooks};
 }
@@ -81,7 +81,27 @@ test("container details explain how to request a missing AI assessment", () => {
 
     hooks.show_container_details({id: 7, name: "api", errors: {"1": "ERROR startup"}});
 
-    assert.match(elements.get("assessment-rating").textContent, /Check errors with AI/);
+    assert.match(elements.get("assessment-rating").textContent, /Check logs \(AI if errors are detected\)/);
     assert.match(elements.get("solution-text").textContent, /GEMINI_API_KEY/);
     assert.match(elements.get("solution-text").textContent, /Ollama/);
+});
+
+test("exited containers are hidden by default but can be shown", () => {
+    const {hooks} = load_main_script();
+    const allContainers = [
+        {id: 1, status: "running"},
+        {id: 2, status: "exited"}
+    ];
+
+    assert.deepEqual(hooks.get_visible_containers(allContainers, false).map((container) => container.id), [1]);
+    assert.deepEqual(hooks.get_visible_containers(allContainers, true).map((container) => container.id), [1, 2]);
+});
+
+test("empty detected-error context explains that the AI was not called", () => {
+    const {elements, hooks} = load_main_script();
+
+    hooks.show_container_details({id: 7, name: "api", errors: {}, lastCheckNoMatches: true});
+
+    assert.match(elements.get("solution-text").textContent, /no matching error keywords/);
+    assert.match(elements.get("solution-text").textContent, /AI was not called/);
 });
