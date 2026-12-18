@@ -3,21 +3,32 @@
 //
 
 #include "Item.h"
-#include "../Item.h"
 
-Item::Item (std::string data) {
-    this->data = data;
+#include <stdexcept>
+#include <utility>
+
+Item::Item(std::string data) : data(std::move(data)) {
 }
-//getter && setter
-void set_next(Item below) {
-    this->next = below;
+
+void Item::set_next(Item below) {
+    this->next = std::make_shared<Item>(std::move(below));
 }
-Item get_next() {
-    return this->next;
+
+Item Item::get_next() {
+    if (!next) {
+        throw std::logic_error("Item has no next item");
+    }
+    return *next;
 }
-void set_data(Item data) {
-    this->data = data;
+
+void Item::set_data(Item data) {
+    this->data = data.get_data();
 }
-std::string get_data() {
-    return this->data;
+
+void Item::set_data(std::string data) {
+    this->data = std::move(data);
+}
+
+std::string Item::get_data() const {
+    return data;
 }

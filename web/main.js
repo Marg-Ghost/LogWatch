@@ -6,6 +6,60 @@ let containers = [];
 let selectedContainer = null;
 let selectedErrors = [];
 let selectedErrorIndex = 0;
+const AI_ASSESSMENT_STORAGE_PREFIX = "logwatch-ai-assessment:";
+
+function error_context_signature(errors) {
+    return JSON.stringify(errors || {});
+}
+
+function store_ai_assessment(containerId, errors, assessment) {
+    if (containerId === undefined || containerId === null) {
+        return;
+    }
+    const key = `${AI_ASSESSMENT_STORAGE_PREFIX}${containerId}`;
+    try {
+        if (!assessment) {
+            sessionStorage.removeItem(key);
+            return;
+        }
+        sessionStorage.setItem(key, JSON.stringify({
+            errorContext: error_context_signature(errors),
+            assessment
+        }));
+    } catch (error) {
+        // Assessment display still works for the current page if browser storage is unavailable.
+    }
+}
+
+function restore_cached_assessment(container) {
+    if (container.id === undefined || container.id === null) {
+        return;
+    }
+    const key = `${AI_ASSESSMENT_STORAGE_PREFIX}${container.id}`;
+    try {
+        const saved = sessionStorage.getItem(key);
+        if (!saved) {
+            return;
+        }
+        const cached = JSON.parse(saved);
+        if (cached.errorContext === error_context_signature(container.errors) && cached.assessment) {
+            container.assessment = cached.assessment;
+        } else {
+            sessionStorage.removeItem(key);
+        }
+    } catch (error) {
+        try {
+            sessionStorage.removeItem(key);
+        } catch (storageError) {
+        }
+    }
+}
+
+function get_visible_containers(allContainers, showExited) {
+    return allContainers.filter((container) =>
+        showExited || String(container.status || "").toLowerCase() !== "exited"
+    );
+}
 
 async function load_all_server(){
     loadStatus.textContent = "Loading...";
@@ -19,12 +73,16 @@ async function load_all_server(){
             throw new Error("The server returned an invalid container list");
         }
 
-        containers = data.data;
+        const showExited = document.getElementById("show-exited-containers").checked;
+        containers = get_visible_containers(data.data, showExited);
+        containers.forEach(restore_cached_assessment);
         containerList.replaceChildren();
         if (containers.length === 0) {
             const message = document.createElement("p");
             message.className = "state-message";
-            message.textContent = "No Docker-Container found.";
+            message.textContent = data.data.length > 0 ?
+                "No containers to show. Enable “Show exited containers” to include stopped containers." :
+                "No Docker containers found.";
             containerList.appendChild(message);
         }
 
@@ -33,47 +91,85 @@ async function load_all_server(){
             //also every entrie needs a button to call /server_status/basic/reqeust_type_1 to call if
             //a seerver needs checkup
             const problemCount = get_problem_count(container);
+            const normalizedStatus = String(container.status || "unknown").toLowerCase().replace(/[^a-z0-9_-]/g, "-");
             const card = document.createElement("article");
-            card.className = `container-card${problemCount > 0 ? " has-problems" : ""}`;
+            card.className = `container-card status-${normalizedStatus}${problemCount > 0 ? " has-problems" : ""}`;
+
+            const cardHeader = document.createElement("header");
+            cardHeader.className = "container-card-header";
 
             const title = document.createElement("button");
             title.className = "container-title";
             title.type = "button";
             title.textContent = container.name || `Container ${container.id}`;
+            title.setAttribute("title", title.textContent);
             title.addEventListener("click", () => show_container_details(container));
 
-            const meta = document.createElement("div");
+            const status = document.createElement("span");
+            status.className = "container-status";
+            status.textContent = container.status || "unknown";
+            cardHeader.append(title, status);
+
+            const meta = document.createElement("dl");
             meta.className = "container-meta";
-            const lastUpdated = document.createElement("p");
-            lastUpdated.textContent = `last updated: ${format_date(container.last_updated)}`;
-            const status = document.createElement("p");
-            status.textContent = `status: ${container.status || "unknown"}`;
-            const type = document.createElement("p");
-            type.textContent = `type: ${container.type || "unknown"}`;
-            const version = document.createElement("p");
-            version.textContent = `version: ${container.version || "unknown"}`;
-            const importance = document.createElement("p");
-            const importanceValue = container.importance !== undefined && container.importance !== null ?
-                container.importance : "unknown";
-            importance.textContent = `importance: ${importanceValue}`;
-            meta.append(lastUpdated, status, type, version, importance);
+            for (const [label, value] of [
+                ["Last updated", format_date(container.last_updated)],
+                ["Type", container.type || "unknown"],
+                ["Version", container.version || "unknown"]
+            ]) {
+                const term = document.createElement("dt");
+                term.textContent = label;
+                const description = document.createElement("dd");
+                description.textContent = value;
+                meta.append(term, description);
+            }
+
+            const importanceLabel = document.createElement("dt");
+            importanceLabel.textContent = "Importance";
+            const importanceValue = document.createElement("dd");
+            const importanceSelect = document.createElement("select");
+            importanceSelect.className = "importance-select";
+            importanceSelect.setAttribute("aria-label", `Importance for ${container.name || `Container ${container.id}`}`);
+            for (let importance = 0; importance <= 5; importance += 1) {
+                const option = document.createElement("option");
+                option.value = String(importance);
+                option.textContent = String(importance);
+                importanceSelect.appendChild(option);
+            }
+            importanceSelect.value = String(Number.isInteger(container.importance) && container.importance >= 0 && container.importance <= 5 ?
+                container.importance : 0);
+            importanceSelect.addEventListener("change", () => update_container_importance(container, importanceSelect));
+            importanceValue.appendChild(importanceSelect);
+            meta.append(importanceLabel, importanceValue);
 
             const count = document.createElement("p");
-            count.className = "problem-count";
-            count.textContent = `${problemCount}-Problems`;
+            count.className = `problem-count${problemCount > 0 ? " has-problems" : ""}`;
+            count.textContent = `${problemCount} ${problemCount === 1 ? "problem" : "problems"}`;
 
-            card.append(title, meta, count);
-            if (problemCount > 0) {
-                const indicator = document.createElement("span");
-                indicator.className = "status-indicator";
-                indicator.setAttribute("role", "img");
-                indicator.setAttribute("aria-label", `${problemCount} problems`);
-                card.appendChild(indicator);
-            }
+            const actions = document.createElement("div");
+            actions.className = "container-actions";
+            const checkButton = document.createElement("button");
+            checkButton.type = "button";
+            checkButton.className = "check-container";
+            checkButton.textContent = "Check logs";
+            const checkStatus = document.createElement("span");
+            checkStatus.className = "check-status";
+            checkStatus.setAttribute("role", "status");
+            checkStatus.setAttribute("aria-live", "polite");
+            checkButton.addEventListener("click", () => check_container(container, checkButton, checkStatus));
+            actions.append(checkButton, checkStatus);
+
+            const footer = document.createElement("footer");
+            footer.className = "container-card-footer";
+            footer.append(count, actions);
+
+            card.append(cardHeader, meta, footer);
             containerList.appendChild(card);
         }
 
-        loadStatus.textContent = `${containers.length} containers loaded`;
+        const hiddenExitedCount = data.data.length - containers.length;
+        loadStatus.textContent = `${containers.length} containers loaded` +
+            (hiddenExitedCount > 0 ? ` (${hiddenExitedCount} exited hidden)` : "");
     } catch (error) {
         containerList.replaceChildren();
         const message = document.createElement("p");
@@ -108,6 +204,31 @@ function format_date(value) {
     return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
 }
 
+async function update_container_importance(container, select) {
+    const previousImportance = String(Number.isInteger(container.importance) ? container.importance : 0);
+    const importance = Number(select.value);
+    select.disabled = true;
+    try {
+        const response = await fetch(`/containers/${encodeURIComponent(container.id)}/importance`, {
+            method: "PUT",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({importance})
+        });
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(typeof result.detail === "string" ? result.detail : `Request failed (${response.status})`);
+        }
+        container.importance = result.importance;
+        await load_all_server();
+        loadStatus.textContent = `Importance for ${container.name || `Container ${container.id}`} set to ${result.importance}.`;
+    } catch (error) {
+        select.value = previousImportance;
+        loadStatus.textContent = `Could not update importance: ${error.message}`;
+    } finally {
+        select.disabled = false;
+    }
+}
+
 function show_container_details(container) {
     selectedContainer = container;
     selectedErrorIndex = 0;
@@ -122,6 +243,7 @@ function show_container_details(container) {
     }
 
     document.getElementById("detail-title").textContent = container.name || `Container ${container.id}`;
+    document.getElementById("container-action-status").textContent = "";
     render_selected_error();
     detailsPanel.hidden = false;
 }
@@ -129,6 +251,7 @@ function show_container_details(container) {
 function render_selected_error() {
     const message = document.getElementById("error-message");
     const counter = document.getElementById("error-counter");
+    const assessmentRating = document.getElementById("assessment-rating");
     const previous = document.getElementById("previous-error");
     const next = document.getElementById("next-error");
 
@@ -144,11 +267,126 @@ function render_selected_error() {
 
     previous.disabled = selectedErrorIndex === 0;
     next.disabled = selectedErrors.length === 0 || selectedErrorIndex === selectedErrors.length - 1;
-    document.getElementById("solution-text").textContent =
-        selectedContainer.solution || selectedContainer.ai_answer || "No AI answer available.";
+    const assessment = selectedContainer.assessment;
+    assessmentRating.textContent = assessment ?
+        `Severity: ${assessment.severity_score}/10 — ${assessment.severity_label} (confidence ${Math.round(assessment.confidence * 100)}%)` :
+        (selectedErrors.length === 0 ?
+            (selectedContainer.lastCheckNoMatches ? "No AI assessment was requested." : "No AI assessment has been requested yet.") :
+            "No AI assessment is saved for these errors. Select ‘Check logs’ to request one.");
+    const assessmentDetails = assessment ? [
+        assessment.summary,
+        assessment.root_causes.length ? `Possible causes:\n- ${assessment.root_causes.join("\n- ")}` : "",
+        assessment.recommended_actions.length ? `Recommended actions:\n- ${assessment.recommended_actions.join("\n- ")}` : ""
+    ].filter(Boolean).join("\n\n") : "";
+    document.getElementById("solution-text").textContent = assessmentDetails ||
+        selectedContainer.solution || selectedContainer.ai_answer ||
+        (selectedErrors.length === 0 && selectedContainer.lastCheckNoMatches ?
+            "The log checker found no matching error keywords, so AI was not called." :
+            (selectedErrors.length === 0 ?
+                "Select ‘Check logs’ to scan this container." :
+                "If the analysis request fails, check the status beside the button and the server logs. Gemini requires GEMINI_API_KEY; Ollama requires a running service and an installed model."));
 }
 
+async function check_container(container, button, status) {
+    button.disabled = true;
+    status.textContent = "Checking logs; an AI request will wait its turn in the queue...";
+    try {
+        const response = await fetch(`/server_status/basic/request_type_1/${encodeURIComponent(container.id)}`, {
+            method: "POST"
+        });
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(typeof result.detail === "string" ? result.detail : `Request failed (${response.status})`);
+        }
+
+        container.errors = result.errors || {};
+        container.assessment = result.assessment;
+        store_ai_assessment(container.id, container.errors, result.assessment);
+        await load_all_server();
+        const refreshedContainer = containers.find((item) => String(item.id) === String(container.id)) || container;
+        refreshedContainer.assessment = result.assessment;
+        refreshedContainer.lastCheckNoMatches = result.return_code === 0;
+        show_container_details(refreshedContainer);
+        status.textContent = result.return_code === 0 ?
+            "No matching error keywords found; AI was not called." : "Assessment complete.";
+    } catch (error) {
+        status.textContent = `Check failed: ${error.message}`;
+    } finally {
+        button.disabled = false;
+    }
+}
+
+async function refresh_inventory() {
+    const button = document.getElementById("refresh-inventory");
+    button.disabled = true;
+    loadStatus.textContent = "Refreshing Docker inventory...";
+    try {
+        const response = await fetch("/server_status/basic/request_type_2", {method: "POST"});
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(typeof result.detail === "string" ? result.detail : `Request failed (${response.status})`);
+        }
+        await load_all_server();
+        loadStatus.textContent = "Docker inventory refreshed";
+    } catch (error) {
+        await load_all_server();
+        loadStatus.textContent = `Inventory refresh failed; showing saved containers: ${error.message}`;
+    } finally {
+        button.disabled = false;
+    }
+}
+
+async function restart_selected_container() {
+    if (!selectedContainer) {
+        return;
+    }
+    const container = selectedContainer;
+    const button = document.getElementById("restart-container");
+    const status = document.getElementById("container-action-status");
+    const name = container.name || `Container ${container.id}`;
+    if (!window.confirm(`Restart ${name}? This briefly interrupts the container.`)) {
+        return;
+    }
+
+    button.disabled = true;
+    status.textContent = `Restarting ${name}...`;
+    const setCompletionStatus = (message) => {
+        if (selectedContainer && String(selectedContainer.id) === String(container.id) && !detailsPanel.hidden) {
+            status.textContent = message;
+        } else {
+            loadStatus.textContent = message;
+        }
+    };
+    try {
+        const response = await fetch(`/actions/containers/${encodeURIComponent(container.id)}/restart`, {
+            method: "POST"
+        });
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(typeof result.detail === "string" ? result.detail : `Request failed (${response.status})`);
+        }
+
+        const assessment = container.assessment;
+        await load_all_server();
+        const refreshedContainer = containers.find((item) => String(item.id) === String(container.id));
+        const isRestartedContainerSelected = selectedContainer &&
+            String(selectedContainer.id) === String(container.id) && !detailsPanel.hidden;
+        if (refreshedContainer && isRestartedContainerSelected) {
+            refreshedContainer.assessment = assessment;
+            show_container_details(refreshedContainer);
+        }
+        setCompletionStatus(result.message);
+    } catch (error) {
+        setCompletionStatus(`Restart failed: ${error.message}`);
+    } finally {
+        button.disabled = false;
+    }
+}
+
+document.getElementById("refresh-inventory").addEventListener("click", refresh_inventory);
 document.getElementById("reload").addEventListener("click", load_all_server);
+document.getElementById("restart-container").addEventListener("click", restart_selected_container);
+document.getElementById("show-exited-containers").addEventListener("change", load_all_server);
 document.getElementById("close-details").addEventListener("click", () => {
     detailsPanel.hidden = true;
 });
@@ -160,4 +398,4 @@ document.getElementById("next-error").addEventListener("click", () => {
     selectedErrorIndex += 1;
     render_selected_error();
 });
-load_all_server();
+refresh_inventory();

@@ -4,40 +4,56 @@
 
 #include "PrefixTree.h"
 
-#include "TrieNode.h"
-#include <unordered_map>
+PrefixTree::PrefixTree() = default;
 
-PrefixTree::PrefixTree() {
-    this->root = TrieNode();
-}
-//actions
-void PrefixTree::insert(std::string word) {
-    TrieNode *current = this->root;
-    for (int i = 0; i < word.length(); i++) {
-        if (!current->get_children().contains(word.at(i))) {
-            current->set_new_entry(i) = TrieNode();
+void PrefixTree::insert(const std::string& word) {
+    TrieNode* current = &root;
+    for (char character : word) {
+        const std::string key(1, character);
+        TrieNode* child = current->get_child(key);
+        if (child == nullptr) {
+            child = new TrieNode();
+            current->set_new_entry(key, child);
         }
-        current = current->get_children().find(word.at(i));
+        current = child;
     }
     current->set_end_of_word(true);
 }
-bool PrefixTree::search(std::string word) {
-    TrieNode *current = this->root;
-    for (int i = 0; i < word.length(); i++) {
-        if (!current->get_children().contains(word.at(i))) {
+
+bool PrefixTree::search(const std::string& word) const {
+    const TrieNode* current = &root;
+    for (char character : word) {
+        current = current->get_child(std::string(1, character));
+        if (current == nullptr) {
             return false;
         }
-        current = current->get_children().find(word.at(i));
     }
     return current->get_end_of_word();
 }
-bool PrefixTree::starts_with(std::stirng word) {
-    TrieNode *current = this->root;
-    for (int i = 0; i < word.length(); i++) {
-        if (!current->get_children().contains(word.at(i))) {
+
+bool PrefixTree::starts_with(const std::string& word) const {
+    const TrieNode* current = &root;
+    for (char character : word) {
+        current = current->get_child(std::string(1, character));
+        if (current == nullptr) {
             return false;
         }
-        current = current->get_children().find(word.at(i));
     }
     return true;
+}
+
+// 1.Findet ein vollständiges gespeichertes Wort am Anfang
+// 2.umgedreht genutzt ergibt das eine Suffixsuche.
+bool PrefixTree::has_word_prefix(const std::string& word) const {
+    const TrieNode* current = &root;
+    for (char character : word) {
+        current = current->get_child(std::string(1, character));
+        if (current == nullptr) {
+            return false;
+        }
+        if (current->get_end_of_word()) {
+            return true;
+        }
+    }
+    return false;
 }

@@ -1,0 +1,5 @@
+# Keep environment files and their values out of AI context.
+.env
+.env.*
+**/.env
+**/.env.*

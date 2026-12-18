@@ -30,28 +30,24 @@ flowchart LR
 
     %% 3. Rückmeldung & Error-Handling
     CPP ==>|"0 / 1"| Python
-    Python -->|"if return 1"| DB_Bottom
-    CPP -.-> DB_Bottom
-    DB_Bottom -.->|"if Return server == 1 -> get {error}"| Python
+    CPP -->|"save selected errors"| DB_Bottom
+    Python -->|"read errors when return_code = 1"| DB_Bottom
 
 ````
 # case 2
-The following diagram describes the planned C++ inventory-refresh flow. The
-current `GET /load_all_servers` endpoint reads the container and error tables
-directly; it does not start this C++ flow. The TCP implementation needed for
-the planned flow is not complete yet (see "Start- und Socket-Aufbau" below).
+The following diagram describes the C++ inventory-refresh flow. The
+`GET /load_all_servers` endpoint reads the container and error tables directly;
+`POST /server_status/basic/request_type_2` refreshes the inventory through C++.
 ````mermaid
 flowchart LR
-    UI["Web UI<br/>index.html / main.js"] -->|"Button-Klick / Load<br/>GET /load_all_servers"| API["FastAPI Endpoint<br/>server.py"]
-    API -->|"check_all_server()"| Ctrl["Python Controller<br/>server.py"]
-    Ctrl -->|"opp_type = 2"| CPP["C++ Backend<br/>main.cpp (case 2)"]
-    CPP -->|"get_container_names()"| Daemon(["Docker Daemon<br/>Container-Liste"])
-    Daemon -->|"Namen / IDs"| CPP
-    CPP -->|"save_docker_name()"| DB[("SQLite DB<br/>database_deamon / AllDockerContainer")]
-    CPP -.->|"back_to_original_controller(2, 0)"| Ctrl
-    Ctrl -->|"fetch_containers_from_db()"| DB
-    DB -->|"Container-Liste"| Ctrl
-    Ctrl -->|"JSON (containers)"| API
+    UI["Web UI / Client"] -->|"POST request_type_2"| API["FastAPI Endpoint<br/>server.py"]
+    API -->|"reqeust_type_2()"| Ctrl["Python Controller<br/>check_client.py"]
+    Ctrl -->|"TCP JSON request"| CPP["C++ Backend<br/>main.cpp (type 2)"]
+    CPP -->|"docker ps -a --format"| Daemon(["Docker Daemon<br/>Container-Liste"])
+    Daemon -->|"Namen und Status"| CPP
+    CPP -->|"update_docker_inventory()"| DB[("Shared SQLite DB<br/>database_deamon")]
+    CPP -->|"TCP JSON response"| Ctrl
+    Ctrl -->|"Result"| API
     API -->|"Response"| UI
 ````
 
@@ -59,63 +55,109 @@ flowchart LR
 
 ### Aktueller Stand
 
-Debian Linux ist die vorgesehene Laufzeitumgebung für den C++-Socket und die
-Docker-Skripte. Der Browser spricht HTTP mit FastAPI auf Port `9000`;
-`controller/check_client.py` soll eine TCP-Verbindung zu `127.0.0.1:9876`
-öffnen. `Listener()` ist der vorgesehene Einstiegspunkt für die
-Auftragsverarbeitung. Der vollständige Request-Ablauf muss auf dem
-Debian-Zielsystem getestet werden: Dazu gehören das Annehmen der Verbindung,
-das Lesen des Requests und die Rückgabe des Ergebnisses. Diese Punkte
-beschreiben den Implementierungs- und Teststand, nicht die Eignung von Debian
-oder des gewählten Socket-Ansatzes.
+Debian Linux is the target runtime for the C++ socket and Docker CLI. FastAPI
+serves HTTP on port `9000`; the C++ process listens on loopback at
+`127.0.0.1:9876`. For each request, Python sends one newline-terminated JSON
+object (for example `{"id": 0, "type": 2}\n`) and waits for one JSON response
+before closing the connection.
 
-Außerdem schließt der Python-Client die Verbindung direkt nach `sendall()`, ohne
-eine Antwort abzuwarten. C++ versucht seinerseits, Ergebnisse über einen
-separaten HTTP-Aufruf an FastAPI zurückzusenden. Für den ersten funktionierenden
-Durchlauf sollte nur eine dieser Rückgabevarianten übrig bleiben.
+For type `1`, C++ resolves the container name from SQLite, runs
+`docker logs --tail 10 <name>` with separate process arguments, evaluates the
+last ten lines, and stores selected errors in `database_deamon_errors`. For
+type `2`, it runs `docker ps -a --format {{.Names}}|{{.State}}` and stores newly
+discovered names, including stopped containers. It also refreshes each container's state;
+rows no longer found are retained and marked `not_found` rather than deleted.
+Docker output is read through pipes; the C++ implementation does not
+interpolate names into a shell command or write intermediate log files.
+Malformed or oversized TCP requests receive an error response without stopping
+the listener. FastAPI returns the controller's result to the HTTP caller; C++
+does not make a second HTTP callback.
 
-### Empfohlener erster Ablauf
+The C++ checker and controller must use the same SQLite file. Set the absolute
+`LOGWATCH_DATABASE_PATH` environment variable in both processes to override the
+default path. The default C++ path is supplied by CMake and Python uses the same
+environment variable when opening the database.
 
-1. FastAPI und C++ auf demselben Debian-Host starten. Die
-   C++-Socket-Implementierung und Docker-Skripte sind für diesen Linux-Host
-   vorgesehen.
-2. FastAPI bleibt der HTTP-Einstiegspunkt auf `9000`; C++ läuft als dauerhaft
-   aktiver TCP-Server auf `9876`.
-3. Für jede TCP-Verbindung sendet Python genau eine JSON-Zeile, zum Beispiel
-   `{"id": 0, "type": 2}\n`. C++ liest bis zum Zeilenumbruch, bearbeitet den
-   Auftrag und antwortet mit einer JSON-Zeile. Python liest die Antwort, bevor
-   die Verbindung geschlossen wird.
-4. C++ muss in einer Schleife `listen()` und `accept()` verwenden und pro
-   Verbindung vollständig lesen und antworten. Danach erst den HTTP-Endpunkt
-   für den Auftrag freigeben. So gibt FastAPI Erfolg oder Fehler des C++-Auftrags
-   an den Browser zurück, ohne einen zweiten Callback-Port.
-5. Für den lokalen Web-Teil genügen die Befehle in `Web-app.md`; die
-   Containerliste kann dort bereits aus SQLite geladen werden. Die C++-Prüfung
-   bleibt davon getrennt, bis der TCP-Ablauf fertig ist.
+### Local startup
 
-### Wenn die Prozesse später in Docker laufen
+1. Start FastAPI and C++ on the same Debian host. Keep C++ running as a service
+   while FastAPI handles web requests.
+2. Start the C++ executable first; it binds `127.0.0.1:9876`. FastAPI remains on
+   `127.0.0.1:9000`.
+3. Use `POST /server_status/basic/request_type_1` to check containers or
+   `POST /server_status/basic/request_type_2` to refresh inventory. The older
+   misspelled type-1 GET path remains available for compatibility.
+4. The dashboard's `GET /load_all_servers` route continues to load data
+   directly from SQLite and does not trigger a Docker refresh.
 
-Für den Zielbetrieb sind zwei Compose-Services sinnvoll: `controller` für
-FastAPI und `checker` für den C++-TCP-Server. Zwischen ihnen wird Port `9876`
-nicht auf den Host veröffentlicht; der Controller verbindet sich mit
-`checker:9876`. `127.0.0.1` innerhalb eines Containers bezeichnet nur genau
-diesen Container, nicht den jeweils anderen Service. Nur der Web-Port `9000`
-muss für den Browser veröffentlicht werden.
+Each dashboard container card can trigger
+`POST /server_status/basic/request_type_1/{container_id}`. The controller sends one
+type-1 TCP request, reads the saved error lines as a single incident context,
+retrieves matching documents from ChromaDB, and submits that combined context
+once to the provider selected with `AI_PROVIDER`. Gemini and Ollama both return
+a validated severity score, label, summary, possible causes, suggested actions,
+and confidence. Empty RAG collections are valid; the prompt notes that no RAG
+documents were found. The 0–10 severity is an LLM assessment, not a
+statistically calibrated probability.
 
-Die SQLite-Datei sollte über ein gemeinsames Volume erreichbar sein, bis eine
-eigene Datenbank eingeführt wird. Langfristig sollte Python allein in SQLite
-schreiben und C++ Ergebnisse an Python zurückgeben. Falls C++ den Docker-Daemon
-über `/var/run/docker.sock` anspricht, braucht der Checker Zugriff auf diesen
-Socket; dieser Zugriff kann dem Container weitreichende Kontrolle über den
-Host-Docker geben und sollte nur für einen vertrauenswürdigen lokalen Betrieb
-aktiviert werden. `sudo` aus den aktuellen Bash-Skripten ist dafür kein
-geeigneter Container-Startmechanismus.
+Start the container stack from the repository root with `bash start.sh ollama`
+or `bash start.sh gemini`. Ollama uses the `llama3.1` model by default; the
+first start downloads several gigabytes into the persistent `ollama-data`
+volume. Override it by setting `OLLAMA_MODEL` in the shell before running the
+script. Ollama runs inside the Compose network
+and does not publish its API port on the host. Gemini uses
+`GEMINI_MODEL` (default `gemini-2.5-flash`) and requires `GEMINI_API_KEY` in the
+Compose environment, commonly set in a root `.env` file. The application does
+not load `.env` itself. For local Python installation, install the AI
+dependencies from the repository root with
+`python -m pip install -r ai/requirements.txt`.
 
-Compose mit Healthchecks und Restart-Policies ist für den dauerhaften Betrieb
-passender als ein Bash-Skript, das mehrere Hintergrundprozesse startet. Die
-CMake-Build-Konfiguration ist in `check_client/CMakeLists.txt` festgelegt.
-Compose oder ein Startskript braucht weiterhin die endgültigen
-Arbeitsverzeichnisse und das TCP-Nachrichtenformat.
+With Ollama, Docker logs are sent to the local Ollama container for inference.
+With Gemini, the log excerpt is transmitted to Google's Gemini API. Logs can
+contain credentials, tokens, personal information, or other sensitive data; do
+not submit such logs externally without first applying an appropriate
+redaction policy.
+
+`.aiignore` excludes `.env` files from AI context where the integrated AI
+client honors that convention. It is not an operating-system access control
+and does not prevent arbitrary tools or commands from reading files. For a
+hard restriction, run the agent under a separate OS account or use filesystem
+ACLs that deny access; keep `.env` ignored by Git as well.
+
+### Docker Compose
+
+`compose.yaml` startet FastAPI und den C++-Checker in einem Container. Das
+bewahrt den vorhandenen Loopback-Socket `127.0.0.1:9876`, ohne den Checker-Port
+auf dem Host zu veröffentlichen. Der Entrypoint initialisiert die SQLite-Datei,
+startet beide Prozesse und beendet den Container, falls einer der Prozesse
+ausfällt. Compose verwendet eine Restart-Policy und einen HTTP-Healthcheck.
+
+Das Image wird mit CMake aus `check_client/CMakeLists.txt` gebaut und führt die
+C++-Tests während des Image-Builds aus. Es installiert außerdem FastAPI,
+Uvicorn, `psutil` sowie die AI-Abhängigkeiten aus den Requirements-Dateien.
+Die SQLite-Datei unter `/data/Docker.db` und die Chroma-Sammlung liegen auf
+separaten benannten Volumes. Die lokale `data/Docker.db` wird nicht ins Image
+kopiert.
+
+Der Checker und die Aktion zum Neustarten eines Containers benötigen die
+Docker-CLI und `/var/run/docker.sock` vom Host. Der Socket-Zugriff gibt dem
+Container weitreichende Kontrolle über den Host-Docker; ein `:ro`-Mount würde
+diese API-Berechtigung nicht sicher einschränken. Der Compose-Port wird nur an
+`127.0.0.1` des Hosts gebunden. Die Webanwendung hat keine Anmeldung, daher nur
+lokal und mit vertrauenswürdigen Personen verwenden.
+
+`GEMINI_API_KEY` kann in einer Root-`.env` gesetzt werden; Compose reicht den
+Wert an den FastAPI-Prozess weiter. Der gewünschte Anbieter wird mit
+`bash start.sh gemini` oder `bash start.sh ollama` ausgewählt. Das Skript startet
+bei Ollama den optionalen Dienst, wartet auf dessen Bereitschaft, lädt das
+konfigurierte Modell (Standard `llama3.1`) und startet anschließend LogWatch.
+Das Modell bleibt im benannten Volume `ollama-data` erhalten. Bei Gemini wird
+ein laufender Ollama-Dienst gestoppt. Die `.env` wird nicht ins Image kopiert.
+Git-Änderungen werden auf dem Server-Checkout mit `git pull` abgerufen; der
+Serverbenutzer muss dafür passende Zugangsdaten besitzen. Anschließend wird die
+Änderung mit `bash start.sh gemini` oder `bash start.sh ollama` neu gebaut und
+ausgerollt. Zugangsschlüssel gehören nicht in die Weboberfläche oder ins Image.
+Zum Starten und zu den persistierten Daten siehe `docs/README.md`.
 
 ### C++-Build auf Debian
 
@@ -125,10 +167,9 @@ Im Repository-Root:
 sudo apt install build-essential cmake libsqlite3-dev
 cmake -S check_client -B check_client/build
 cmake --build check_client/build --parallel
+ctest --test-dir check_client/build --output-on-failure
 ```
 
-Die Konfiguration enthält alle C++-Quelldateien und bindet SQLite ein. Sie
-beschreibt den Build, bestätigt aber noch keinen erfolgreichen Build oder
-End-to-End-Test auf dem Debian-Zielsystem. Zum Bauen sollte der CMake-Target
-verwendet werden, nicht `g++ main.cpp` allein: Der Target kompiliert auch die
-Implementierungsdateien und bindet SQLite ein.
+Der CMake-Target bindet SQLite ein und umfasst die C++-Serverkomponenten sowie
+Regressionstests für Docker-Prozesse, Log-Auswertung, TCP-Anfragen und SQLite.
+Zum Bauen sollte der CMake-Target verwendet werden, nicht `g++ main.cpp` allein.

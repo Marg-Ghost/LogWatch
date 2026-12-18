@@ -4,16 +4,16 @@
 
 #ifndef AWS_HACKATHAN_STACK_H
 #define AWS_HACKATHAN_STACK_H
-#include "Item.h"
 
+#include "Item.h"
+#include <vector>
 
 class Stack {
 private:
-    Item top;
-    int size;
-    int max_size;
+    std::vector<Item> items;
+    std::size_t max_size;
 public:
-    Stack(int size);
+    explicit Stack(int size);
     //getter && setter
     Item get_top();
     void set_max_size(int max_size);
@@ -24,6 +24,7 @@ public:
     bool full();
     void clean();
     bool empty();
+    std::size_t size() const;
 };
 
 

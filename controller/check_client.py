@@ -1,6 +1,5 @@
 import json
 import sqlite3
-import os
 import socket
 
 class LinkedList:
@@ -34,35 +33,24 @@ class LinkedList:
             self.head.remove_node(node_to_remove)
 
     def sort_by_importance(self) -> 'LinkedList':
-        # Implementing modified selection sort for linked list
         sorted_list = LinkedList()
-
-        if not self.head:
-            return sorted_list
-        elif not self.head.next:
-            sorted_list.append(self.head.id, self.head.importance)
-            return sorted_list
-
-        current = self.head
-        if current.importance == 5:
-            sorted_list.append(current.id, current.importance)
-            current = current.next
-        else:
+        while self.head:
             highest_node = self.get_highest_importance_node()
             sorted_list.append(highest_node.id, highest_node.importance)
             self.remove_node(highest_node)
-
         return sorted_list
 
 
     def get_highest_importance_node(self) -> 'Node':
         if not self.head:
             return None
-        highest = self.head.importance
-        if self.head.importance == 5:
-            return self.head
-        else:
-            return self.head.get_highest_importance_node(highest, self.head)
+        highest_node = self.head
+        current = self.head.next
+        while current:
+            if current.importance > highest_node.importance:
+                highest_node = current
+            current = current.next
+        return highest_node
 
 class Node:
     def __init__(self, id, importance):
@@ -105,45 +93,63 @@ vgl. Requesttypes : docs/Server_to_Docker.md
 """
 HOST = "127.0.0.1"
 PORT = 9876
+MAX_RESPONSE_SIZE = 65536
+
+def _send_request(payload):
+    json_payload = json.dumps(payload).encode("utf-8") + b"\n"
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as connection:
+        connection.settimeout(10)
+        connection.connect((HOST, PORT))
+        connection.sendall(json_payload)
+
+        response = bytearray()
+        while b"\n" not in response:
+            chunk = connection.recv(4096)
+            if not chunk:
+                break
+            response.extend(chunk)
+            if len(response) > MAX_RESPONSE_SIZE:
+                raise ValueError("C++ server response is too large")
+
+    if not response.endswith(b"\n"):
+        raise ValueError("C++ server closed the connection without a complete response")
+    return json.loads(response.decode("utf-8").splitlines()[0])
+
+def request_container_check(container_id):
+    if isinstance(container_id, bool) or not isinstance(container_id, int) or container_id <= 0:
+        raise ValueError("Container id must be a positive integer")
+
+    response = _send_request({"id": container_id, "type": 1})
+    if not isinstance(response, dict) or response.get("id") != container_id or response.get("type") != 1:
+        raise ValueError("C++ server returned a response for a different request")
+    if not response.get("ok"):
+        raise RuntimeError(response.get("error") or "C++ container check failed")
+    if response.get("return_code") not in (0, 1):
+        raise ValueError("C++ server returned an invalid container-check result")
+    return response
 
 def reqeust_type_1():
-    global HOST
-    global PORT
-    conn = sqlite3.connect("data/Docker.db")
-    cursor = conn.cursor()
-    cursor.execute("SELECT id, importance FROM database_deamon")
-    server_intel = cursor.fetchall()
+    from data.get_data import get_database_path
+
+    connection = sqlite3.connect(get_database_path())
+    try:
+        server_intel = connection.execute(
+            "SELECT id, importance FROM database_deamon"
+        ).fetchall()
+    finally:
+        connection.close()
 
     linked_list = LinkedList()
     for server in server_intel:
         linked_list.append(server[0], server[1])
     linked_list = linked_list.sort_by_importance()
 
-    # For each Request to cpp socket:
+    results = []
     current = linked_list.head
-    while current not None:
-        payload = {"id": current.id, "type" : 1}
-        json_payload = json.dumps(payload)
-
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-                s.connect((HOST, PORT))
-                s.sendall(json_payload.encode("utf-8"))
-
-        except Exception as e:
-            print(f"Error | connecting to server with ID {current.id}: {e}")
-
-    conn.close()
+    while current is not None:
+        results.append(_send_request({"id": current.id, "type": 1}))
+        current = current.next
+    return results
 
 def reqeust_type_2():
-    global HOST
-    global PORT
-    payload = {"id": 0, "type" : 2}
-    json_payload = json.dumps(payload)
-    try:
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-            s.connect((HOST, PORT))
-            s.sendall(json_payload.encode("utf-8"))
-    
-    except Exception as e:
-        print(f"Error | connecting to server with Type: 2")
+    return _send_request({"id": 0, "type": 2})
