@@ -84,6 +84,7 @@ async def update_container_importance(container_id: int, update: ImportanceUpdat
     try:
         updated = await run_in_threadpool(COMMON_DOCKER.set_importance, container_id, update.importance)
     except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+        LOGGER.exception("Could not save importance for container %s", container_id)
         raise HTTPException(status_code=503, detail="Container importance could not be saved") from error
     if not updated:
         raise HTTPException(status_code=404, detail="Container was not found in the inventory")
@@ -113,21 +114,40 @@ def _require_same_origin_request(request: Request):
     origin = request.headers.get("origin", "")
     try:
         parsed_origin = urlsplit(origin)
-        _ = parsed_origin.port
+        origin_port = parsed_origin.port
+        parsed_host = urlsplit(f"//{host}")
+        host_port = parsed_host.port
     except ValueError as error:
+        LOGGER.warning("Rejected same-origin action from client %s", _client_address(request))
         raise HTTPException(status_code=403, detail=SAME_ORIGIN_REQUIRED) from error
 
+    scheme = request.url.scheme.casefold()
+    default_port = 443 if scheme == "https" else 80
+    origin_port = default_port if origin_port is None else origin_port
+    host_port = default_port if host_port is None else host_port
     if not (
         host
         and origin
-        and parsed_origin.scheme in ("http", "https")
-        and parsed_origin.netloc.casefold() == host.casefold()
+        and not host.endswith(":")
+        and not parsed_origin.netloc.endswith(":")
+        and scheme in ("http", "https")
+        and parsed_origin.scheme.casefold() == scheme
+        and parsed_origin.hostname is not None
+        and parsed_host.hostname is not None
+        and parsed_origin.hostname.casefold() == parsed_host.hostname.casefold()
+        and origin_port == host_port
         and parsed_origin.path in ("", "/")
         and not parsed_origin.username
         and not parsed_origin.password
         and not parsed_origin.query
         and not parsed_origin.fragment
+        and not parsed_host.username
+        and not parsed_host.password
+        and parsed_host.path == ""
+        and not parsed_host.query
+        and not parsed_host.fragment
     ):
+        LOGGER.warning("Rejected same-origin action from client %s", _client_address(request))
         raise HTTPException(status_code=403, detail=SAME_ORIGIN_REQUIRED)
     return parsed_origin
 
@@ -182,47 +202,6 @@ def _require_local_browser_request(request: Request) -> None:
         raise HTTPException(status_code=403, detail=LOCAL_ACCESS_REQUIRED)
 
 
-def _git_pull_repository() -> dict[str, str]:
-    environment = os.environ.copy()
-    environment["GIT_TERMINAL_PROMPT"] = "0"
-    environment["GCM_INTERACTIVE"] = "Never"
-
-    try:
-        status = subprocess.run(
-            ["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=normal"],
-            capture_output=True,
-            text=True,
-            timeout=20,
-            check=False,
-            env=environment,
-        )
-        if status.returncode != 0:
-            raise HTTPException(status_code=503, detail="The project repository could not be checked")
-        if status.stdout.strip():
-            raise HTTPException(
-                status_code=409,
-                detail="Git pull cancelled: commit or remove local changes before pulling",
-            )
-
-        result = subprocess.run(
-            ["git", "-C", str(ROOT), "pull", "--ff-only"],
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-            env=environment,
-        )
-    except FileNotFoundError as error:
-        raise HTTPException(status_code=503, detail="Git is not installed or is not available on PATH") from error
-    except subprocess.TimeoutExpired as error:
-        raise HTTPException(status_code=504, detail="Git pull timed out") from error
-
-    if result.returncode != 0:
-        detail = (result.stderr or result.stdout or "Git pull failed").strip()[:500]
-        raise HTTPException(status_code=502, detail=f"Git pull failed: {detail}")
-    return {"status": "updated", "message": result.stdout.strip() or "Repository is already up to date"}
-
-
 def _restart_docker_container(container_id: int) -> dict[str, str | int]:
     if isinstance(container_id, bool) or not isinstance(container_id, int) or container_id <= 0:
         raise HTTPException(status_code=400, detail="Container id must be a positive integer")
@@ -260,12 +239,6 @@ def _restart_docker_container(container_id: int) -> dict[str, str | int]:
         detail = (result.stderr or result.stdout or "Docker restart failed").strip()[:500]
         raise HTTPException(status_code=502, detail=f"Docker restart failed: {detail}")
     return {"id": container_id, "name": name, "message": f"Container {name} restarted successfully"}
-
-
-@app.post("/actions/git/pull")
-async def pull_repository(request: Request) -> dict[str, str]:
-    _require_local_browser_request(request)
-    return await run_in_threadpool(_git_pull_repository)
 
 
 @app.post("/actions/containers/{container_id}/restart")

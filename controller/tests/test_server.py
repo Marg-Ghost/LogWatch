@@ -3,7 +3,6 @@ import json
 import pathlib
 import subprocess
 import sys
-import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -251,36 +250,30 @@ class LocalActionsTests(unittest.TestCase):
 
         self.assertEqual(error.exception.status_code, 403)
 
-    def test_git_pull_endpoint_rejects_non_local_request(self):
-        with patch.object(server, "_git_pull_repository") as pull, TestClient(
-                server.app,
-                base_url="http://127.0.0.1:9000",
-                client=("192.0.2.10", 12345),
-        ) as client:
-            response = client.post("/actions/git/pull", headers={"origin": "http://127.0.0.1:9000"})
+    def test_same_origin_accepts_explicit_http_default_port(self):
+        request = local_request(origin="http://192.0.2.20:80", host="192.0.2.20")
 
-        self.assertEqual(response.status_code, 403)
-        pull.assert_not_called()
+        server._require_same_origin_request(request)
 
-    def test_git_pull_endpoint_runs_pull_outside_event_loop(self):
-        def pull():
-            try:
-                asyncio.get_running_loop()
-            except RuntimeError:
-                in_event_loop = False
-            else:
-                in_event_loop = True
-            return {"in_event_loop": str(in_event_loop).lower()}
+    def test_same_origin_accepts_explicit_https_default_port(self):
+        request = local_request(origin="https://192.0.2.20:443", host="192.0.2.20")
+        request.scope["scheme"] = "https"
 
-        with patch.object(server, "_git_pull_repository", side_effect=pull), TestClient(
-                server.app,
-                base_url="http://127.0.0.1:9000",
-                client=("127.0.0.1", 12345),
-        ) as client:
-            response = client.post("/actions/git/pull", headers={"origin": "http://127.0.0.1:9000"})
+        server._require_same_origin_request(request)
 
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["in_event_loop"], "false")
+    def test_same_origin_rejects_different_scheme(self):
+        request = local_request(origin="https://127.0.0.1", host="127.0.0.1")
+
+        with self.assertRaises(HTTPException) as error:
+            server._require_same_origin_request(request)
+
+        self.assertEqual(error.exception.status_code, 403)
+
+    def test_git_pull_endpoint_is_removed(self):
+        with TestClient(server.app) as client:
+            response = client.post("/actions/git/pull")
+
+        self.assertEqual(response.status_code, 404)
 
     def test_container_restart_endpoint_runs_restart_outside_event_loop(self):
         running_loop = []
@@ -318,59 +311,6 @@ class LocalActionsTests(unittest.TestCase):
         self.assertEqual(running_loop, [False])
         self.assertEqual(response.json()["name"], "api-service")
 
-    def test_git_pull_updates_from_a_local_remote(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            temporary_path = pathlib.Path(temporary_directory)
-            remote = temporary_path / "remote.git"
-            seed = temporary_path / "seed"
-            working_copy = temporary_path / "working-copy"
-
-            def git(*arguments, cwd=None):
-                return subprocess.run(
-                    ["git", *arguments], cwd=cwd, check=True, capture_output=True, text=True
-                )
-
-            git("init", "--bare", "--initial-branch=main", str(remote))
-            seed.mkdir()
-            git("init", "--initial-branch=main", cwd=seed)
-            git("config", "user.name", "LogWatch test", cwd=seed)
-            git("config", "user.email", "logwatch@example.invalid", cwd=seed)
-            (seed / "tracked.txt").write_text("initial\n", encoding="utf-8")
-            git("add", "tracked.txt", cwd=seed)
-            git("commit", "-m", "initial", cwd=seed)
-            git("remote", "add", "origin", str(remote), cwd=seed)
-            git("push", "-u", "origin", "main", cwd=seed)
-            git("clone", str(remote), str(working_copy))
-
-            (seed / "tracked.txt").write_text("updated remotely\n", encoding="utf-8")
-            git("commit", "-am", "remote update", cwd=seed)
-            git("push", "origin", "main", cwd=seed)
-
-            with patch.object(server, "ROOT", working_copy):
-                result = server._git_pull_repository()
-
-            self.assertEqual(result["status"], "updated")
-            self.assertEqual((working_copy / "tracked.txt").read_text(encoding="utf-8"), "updated remotely\n")
-
-    def test_git_pull_refuses_a_dirty_working_tree(self):
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            working_copy = pathlib.Path(temporary_directory)
-            subprocess.run(["git", "init"], cwd=working_copy, check=True, capture_output=True, text=True)
-            (working_copy / "untracked.txt").write_text("keep me", encoding="utf-8")
-
-            with patch.object(server, "ROOT", working_copy):
-                with self.assertRaises(HTTPException) as error:
-                    server._git_pull_repository()
-
-        self.assertEqual(error.exception.status_code, 409)
-
-    def test_git_timeout_is_reported_as_gateway_timeout(self):
-        with patch.object(server.subprocess, "run", side_effect=subprocess.TimeoutExpired("git", 20)), \
-                patch.object(server, "ROOT", pathlib.Path("C:/repository")):
-            with self.assertRaises(HTTPException) as error:
-                server._git_pull_repository()
-
-        self.assertEqual(error.exception.status_code, 504)
 
     def test_container_restart_resolves_id_and_uses_argument_list(self):
         completed = subprocess.CompletedProcess(["docker"], 0, stdout="api-service\n", stderr="")

@@ -89,6 +89,41 @@ class SharedDatabaseTests(unittest.TestCase):
         self.assertEqual([container["name"] for container in result["data"]], ["z-low", "Alpha", "beta"])
         self.assertEqual(result["data"][0]["importance"], 5)
 
+    def test_importance_endpoint_persists_to_sqlite_and_updates_inventory_order(self) -> None:
+        connection = sqlite3.connect(self.database_path)
+        try:
+            connection.executemany(
+                "INSERT INTO database_deamon (name, status, importance, type) VALUES (?, ?, ?, ?)",
+                [
+                    ("lower-priority", "running", 1, "container"),
+                    ("higher-priority", "running", 4, "container"),
+                ],
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        previous_database = server_module.COMMON_DOCKER
+        server_module.COMMON_DOCKER = Database(str(self.database_path), "database_deamon")
+        try:
+            with TestClient(app, base_url="http://127.0.0.1:9000") as client:
+                response = client.put(
+                    "/containers/1/importance",
+                    json={"importance": 5},
+                    headers={"origin": "http://127.0.0.1:9000"},
+                )
+                inventory = client.get("/load_all_servers")
+        finally:
+            server_module.COMMON_DOCKER = previous_database
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"id": 1, "importance": 5})
+        self.assertEqual(inventory.status_code, 200)
+        self.assertEqual(
+            [(item["name"], item["importance"]) for item in inventory.json()["data"]],
+            [("lower-priority", 5), ("higher-priority", 4)],
+        )
+
     def test_importance_rejects_values_outside_zero_to_five_and_booleans(self) -> None:
         database = Database(str(self.database_path), "database_deamon")
 

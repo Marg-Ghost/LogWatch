@@ -153,10 +153,11 @@ bei Ollama den optionalen Dienst, wartet auf dessen Bereitschaft, lädt das
 konfigurierte Modell (Standard `llama3.1`) und startet anschließend LogWatch.
 Das Modell bleibt im benannten Volume `ollama-data` erhalten. Bei Gemini wird
 ein laufender Ollama-Dienst gestoppt. Die `.env` wird nicht ins Image kopiert.
-Das Image enthält keine Git-Metadaten, weshalb **Pull latest changes** darin
-nicht funktioniert. Änderungen werden über einen Neubau mit
-`bash start.sh gemini` oder `bash start.sh ollama` ausgerollt. Zum Starten und
-zu den persistierten Daten siehe `docs/README.md`.
+Git-Änderungen werden auf dem Server-Checkout mit `git pull` abgerufen; der
+Serverbenutzer muss dafür passende Zugangsdaten besitzen. Anschließend wird die
+Änderung mit `bash start.sh gemini` oder `bash start.sh ollama` neu gebaut und
+ausgerollt. Zugangsschlüssel gehören nicht in die Weboberfläche oder ins Image.
+Zum Starten und zu den persistierten Daten siehe `docs/README.md`.
 
 ### C++-Build auf Debian
 

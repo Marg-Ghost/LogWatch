@@ -336,28 +336,6 @@ async function refresh_inventory() {
     }
 }
 
-async function pull_repository() {
-    const button = document.getElementById("pull-repository");
-    if (!window.confirm("Pull latest changes into the project? This will not restart or deploy the application.")) {
-        return;
-    }
-
-    button.disabled = true;
-    loadStatus.textContent = "Pulling project changes...";
-    try {
-        const response = await fetch("/actions/git/pull", {method: "POST"});
-        const result = await response.json();
-        if (!response.ok) {
-            throw new Error(typeof result.detail === "string" ? result.detail : `Request failed (${response.status})`);
-        }
-        loadStatus.textContent = `Pull complete; the app was not restarted. ${result.message}`;
-    } catch (error) {
-        loadStatus.textContent = `Pull failed: ${error.message}`;
-    } finally {
-        button.disabled = false;
-    }
-}
-
 async function restart_selected_container() {
     if (!selectedContainer) {
         return;
@@ -406,7 +384,6 @@ async function restart_selected_container() {
 }
 
 document.getElementById("refresh-inventory").addEventListener("click", refresh_inventory);
-document.getElementById("pull-repository").addEventListener("click", pull_repository);
 document.getElementById("reload").addEventListener("click", load_all_server);
 document.getElementById("restart-container").addEventListener("click", restart_selected_container);
 document.getElementById("show-exited-containers").addEventListener("change", load_all_server);

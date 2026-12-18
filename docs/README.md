@@ -99,14 +99,13 @@ Klasse1 --> sharedErrorDB
 
 Im Projektverzeichnis kann die Oberfläche mit `python controller/server.py` gestartet werden. Der Controller bindet standardmäßig an `127.0.0.1:9000`; für die Containerprüfung wird zusätzlich der C++-Dienst benötigt.
 
-Die Oberfläche bietet zwei lokale Aktionen:
+Die Oberfläche bietet im Detailfenster **Restart container** an. Die Aktion erfordert eine Bestätigung, löst die ausgewählte Datenbank-ID auf einen gespeicherten Container-Namen auf und ruft anschließend den Docker-CLI-Neustart auf. Dafür braucht der Controller Zugriff auf die Docker-CLI und den Docker-Daemon; der Neustart unterbricht den Dienst kurzzeitig.
 
-- **Pull latest changes** fragt das im Projekt konfigurierte Git-Upstream-Repository mit `git pull --ff-only` ab. Der Pull wird abgelehnt, sobald getrackte oder nicht ignorierte ungetrackte Änderungen vorliegen. Ein erfolgreicher Pull installiert nichts und startet oder deployt die Anwendung nicht neu.
-- **Restart container** ist im Detailfenster verfügbar und erfordert eine Bestätigung. Der Controller löst die ausgewählte Datenbank-ID auf einen gespeicherten Container-Namen auf und ruft anschließend den Docker-CLI-Neustart auf.
+Importance wird direkt über den Controller in der SQLite-Datenbank gespeichert und ist keine Git- oder Docker-Aktion. Ein `403` beim Speichern bedeutet, dass der Browser-Origin nicht exakt zur aufgerufenen Seite passt; die Anfrage wird vor dem Datenbankzugriff abgewiesen und benötigt deshalb keine zusätzlichen `sudo`-Rechte. HTTP und HTTPS werden als unterschiedliche Origins behandelt, Hostnamen ohne Port und mit ihrem expliziten Standardport (`:80` für HTTP, `:443` für HTTPS) gelten dagegen als gleich. Bei einem Reverse Proxy müssen Host und Schema der Browser-Adresse korrekt beim Controller ankommen; vertraue nicht pauschal beliebigen Forwarded-Headern. Ein SQLite- oder Dateirechtefehler tritt erst nach dieser Prüfung auf, wird serverseitig protokolliert und führt zu `503`.
 
-Beide Aktionen sind auf Loopback-Verbindungen mit passendem Browser-Origin begrenzt. Es gibt noch keine Anmeldung oder Rollenverwaltung: Port `9000` deshalb nicht öffentlich freigeben und die Anwendung nicht hinter einem Proxy betreiben, der den lokalen Zugriffsschutz umgeht. Der Git-Pull verändert den Projektquellcode; ein Container-Neustart unterbricht den Dienst kurzzeitig. Für den Neustart braucht der Controller Zugriff auf die Docker-CLI und den Docker-Daemon.
+Git-Pull ist absichtlich nicht über die Weboberfläche verfügbar. Aktualisiere das Checkout auf dem Server direkt im Terminal mit `git pull`; je nach Git-Remote benötigt der Serverbenutzer dafür einen eingerichteten SSH-Schlüssel/Deploy-Key oder HTTPS-Zugang. Hinterlege Zugangsdaten nicht in der Weboberfläche oder in Browser-Anfragen. Danach muss das Docker-Image neu gebaut werden, zum Beispiel mit `bash start.sh gemini` oder `bash start.sh ollama`.
 
-Im Docker-Betrieb sieht der Controller statt `127.0.0.1` die Adresse des Docker-Netzwerks (z. B. `172.22.0.1`) oder die IP des Browsers; beide Aktionen antworten dann mit `403`. Vertrauenswürdige Client-Adressen lassen sich über `LOGWATCH_ADMIN_NETWORKS` in der `.env` freigeben (kommagetrennte IPs oder CIDR-Netze, z. B. `LOGWATCH_ADMIN_NETWORKS=192.168.1.20`). Der Browser-Origin muss weiterhin zur aufgerufenen Adresse passen. Gib die Docker-Gateway-Adresse nur frei, wenn der Port ausschließlich an `127.0.0.1` gebunden ist, da sonst je nach Docker-Konfiguration auch fremde Clients unter dieser Adresse erscheinen können. Das Ändern der Importance ist eine reine Metadaten-Änderung und verlangt nur denselben Browser-Origin.
+Der Container-Neustart bleibt auf Loopback-Zugriffe mit passendem Browser-Origin beschränkt. Für eine explizite Freigabe vertrauenswürdiger Client-Adressen kann `LOGWATCH_ADMIN_NETWORKS` in der `.env` verwendet werden (kommagetrennte IPs oder CIDR-Netze, z. B. `LOGWATCH_ADMIN_NETWORKS=192.168.1.20`); diese Einstellung hebt die Same-Origin-Prüfung nicht auf. Es gibt keine Anmeldung oder Rollenverwaltung: Port `9000` deshalb nicht öffentlich freigeben und die Anwendung nicht hinter einem Proxy betreiben, der den Zugriffsschutz umgeht.
 
 ## Start mit Docker Compose
 
@@ -199,7 +198,8 @@ können Tokens, Passwörter oder personenbezogene Daten enthalten. Wende vor ein
 externen Übertragung eine angemessene Schwärzungsrichtlinie an. Die `.env` wird
 nicht ins Image kopiert; halte sie weiterhin aus Git heraus.
 
-Das Image enthält keine Git-Metadaten. **Pull latest changes** ist deshalb im
-Compose-Betrieb nicht zum Aktualisieren des Images geeignet; baue und starte die
-aktuelle Version stattdessen mit `bash start.sh gemini` oder
-`bash start.sh ollama` neu.
+Das Image enthält keine Git-Metadaten. Aktualisiere das Checkout daher auf dem
+Server mit `git pull` und baue/starte die aktuelle Version anschließend mit
+`bash start.sh gemini` oder `bash start.sh ollama` neu. Der benötigte Git-Zugang
+muss für den Serverbenutzer eingerichtet sein; Zugangsschlüssel gehören nicht
+in die Weboberfläche oder ins Image.
