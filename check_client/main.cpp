@@ -23,6 +23,7 @@ struct ErrorAnalysis {
 };
 
 ErrorAnalysis analyze_logs(DockerSystem& docker);
+void refresh_docker_inventory(Database& database);
 }
 
 // main bleibt außerhalb des anonymen Namespace, damit der Linker den Einstiegspunkt findet.
@@ -33,6 +34,11 @@ int main() {
         ServerPort server(9876);
         //db-setup
         Database database(Database::configured_database_path(), "database_deamon");
+        try {
+            refresh_docker_inventory(database);
+        } catch (const std::exception& error) {
+            std::cerr << "[C++] Initial Docker inventory scan failed: " << error.what() << std::endl;
+        }
         
         while (true) {
             //await request on tcp
@@ -57,11 +63,7 @@ int main() {
                     server.respond(true, analysis.return_code);
                 //type 2 operation -> get all docker in db
                 } else if (request_type == 2) {
-                    std::vector<std::pair<std::string, std::string>> inventory;
-                    for (const auto& container : DockerSystem::get_container_inventory()) {
-                        inventory.emplace_back(container.name, container.status);
-                    }
-                    database.update_docker_inventory(std::move(inventory));
+                    refresh_docker_inventory(database);
                     server.respond(true, 0);
                 }
             } catch (const std::exception& error) {
@@ -76,6 +78,14 @@ int main() {
 }
 
 namespace {
+
+void refresh_docker_inventory(Database& database) {
+    std::vector<std::pair<std::string, std::string>> inventory;
+    for (const auto& container : DockerSystem::get_container_inventory()) {
+        inventory.emplace_back(container.name, container.status);
+    }
+    database.update_docker_inventory(std::move(inventory));
+}
 
 /*
 Required -> TCP connection + get from log + post data to stack

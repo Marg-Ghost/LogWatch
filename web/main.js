@@ -6,6 +6,54 @@ let containers = [];
 let selectedContainer = null;
 let selectedErrors = [];
 let selectedErrorIndex = 0;
+const AI_ASSESSMENT_STORAGE_PREFIX = "logwatch-ai-assessment:";
+
+function error_context_signature(errors) {
+    return JSON.stringify(errors || {});
+}
+
+function store_ai_assessment(containerId, errors, assessment) {
+    if (containerId === undefined || containerId === null) {
+        return;
+    }
+    const key = `${AI_ASSESSMENT_STORAGE_PREFIX}${containerId}`;
+    try {
+        if (!assessment) {
+            sessionStorage.removeItem(key);
+            return;
+        }
+        sessionStorage.setItem(key, JSON.stringify({
+            errorContext: error_context_signature(errors),
+            assessment
+        }));
+    } catch (error) {
+        // Assessment display still works for the current page if browser storage is unavailable.
+    }
+}
+
+function restore_cached_assessment(container) {
+    if (container.id === undefined || container.id === null) {
+        return;
+    }
+    const key = `${AI_ASSESSMENT_STORAGE_PREFIX}${container.id}`;
+    try {
+        const saved = sessionStorage.getItem(key);
+        if (!saved) {
+            return;
+        }
+        const cached = JSON.parse(saved);
+        if (cached.errorContext === error_context_signature(container.errors) && cached.assessment) {
+            container.assessment = cached.assessment;
+        } else {
+            sessionStorage.removeItem(key);
+        }
+    } catch (error) {
+        try {
+            sessionStorage.removeItem(key);
+        } catch (storageError) {
+        }
+    }
+}
 
 async function load_all_server(){
     loadStatus.textContent = "Loading...";
@@ -20,6 +68,7 @@ async function load_all_server(){
         }
 
         containers = data.data;
+        containers.forEach(restore_cached_assessment);
         containerList.replaceChildren();
         if (containers.length === 0) {
             const message = document.createElement("p");
@@ -162,14 +211,16 @@ function render_selected_error() {
     const assessment = selectedContainer.assessment;
     assessmentRating.textContent = assessment ?
         `Severity: ${assessment.severity_score}/10 — ${assessment.severity_label} (confidence ${Math.round(assessment.confidence * 100)}%)` :
-        (selectedErrors.length === 0 ? "No error assessment needed." : "No AI assessment available.");
+        (selectedErrors.length === 0 ? "No error assessment needed." :
+            "No AI assessment is saved for these errors. Select ‘Check errors with AI’ to request one.");
     const assessmentDetails = assessment ? [
         assessment.summary,
         assessment.root_causes.length ? `Possible causes:\n- ${assessment.root_causes.join("\n- ")}` : "",
         assessment.recommended_actions.length ? `Recommended actions:\n- ${assessment.recommended_actions.join("\n- ")}` : ""
     ].filter(Boolean).join("\n\n") : "";
     document.getElementById("solution-text").textContent = assessmentDetails ||
-        selectedContainer.solution || selectedContainer.ai_answer || "No AI answer available.";
+        selectedContainer.solution || selectedContainer.ai_answer ||
+        "If the analysis request fails, check the status beside the button and the server logs. Gemini requires GEMINI_API_KEY; Ollama requires a running service and an installed model.";
 }
 
 async function check_container(container, button, status) {
@@ -186,6 +237,7 @@ async function check_container(container, button, status) {
 
         container.errors = result.errors || {};
         container.assessment = result.assessment;
+        store_ai_assessment(container.id, container.errors, result.assessment);
         await load_all_server();
         const refreshedContainer = containers.find((item) => String(item.id) === String(container.id)) || container;
         refreshedContainer.assessment = result.assessment;

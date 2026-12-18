@@ -294,16 +294,12 @@ void Database::update_docker_inventory(std::vector<std::pair<std::string, std::s
     Connection connection(database_name);
     connection.execute("BEGIN IMMEDIATE;");
     try {
-        Statement mark_missing(connection.get(),
-            "UPDATE database_deamon SET status = 'not_found', last_updated = CURRENT_TIMESTAMP;");
-        mark_missing.expect_done();
-
-        Statement find_existing(connection.get(), "SELECT COUNT(*) FROM database_deamon WHERE name = ?;");
-        Statement update(connection.get(),
-            "UPDATE database_deamon SET status = ?, last_updated = CURRENT_TIMESTAMP WHERE name = ?;");
-        Statement insert(connection.get(),
-            "INSERT INTO database_deamon (name, status, importance, type) VALUES (?, ?, 0, 'container');");
+        connection.execute("CREATE TEMP TABLE current_docker_inventory (name TEXT PRIMARY KEY);");
+        Statement save_inventory_name(connection.get(),
+            "INSERT INTO current_docker_inventory (name) VALUES (?);");
         std::unordered_set<std::string> seen;
+        std::vector<std::pair<std::string, std::string>> unique_inventory;
+        unique_inventory.reserve(docker_inventory.size());
         for (const auto& [name, status] : docker_inventory) {
             if (name.empty() || status.empty()) {
                 throw std::invalid_argument("Docker container name and status cannot be empty");
@@ -312,6 +308,23 @@ void Database::update_docker_inventory(std::vector<std::pair<std::string, std::s
                 continue;
             }
 
+            sqlite3_bind_text(save_inventory_name.get(), 1, name.c_str(), static_cast<int>(name.size()), SQLITE_TRANSIENT);
+            save_inventory_name.expect_done();
+            sqlite3_reset(save_inventory_name.get());
+            sqlite3_clear_bindings(save_inventory_name.get());
+            unique_inventory.emplace_back(name, status);
+        }
+
+        connection.execute(
+            "DELETE FROM database_deamon WHERE type = 'container' AND NOT EXISTS ("
+            "SELECT 1 FROM current_docker_inventory AS current WHERE current.name = database_deamon.name);");
+
+        Statement find_existing(connection.get(), "SELECT COUNT(*) FROM database_deamon WHERE name = ?;");
+        Statement update(connection.get(),
+            "UPDATE database_deamon SET status = ?, last_updated = CURRENT_TIMESTAMP WHERE name = ?;");
+        Statement insert(connection.get(),
+            "INSERT INTO database_deamon (name, status, importance, type) VALUES (?, ?, 0, 'container');");
+        for (const auto& [name, status] : unique_inventory) {
             sqlite3_bind_text(find_existing.get(), 1, name.c_str(), static_cast<int>(name.size()), SQLITE_TRANSIENT);
             if (sqlite3_step(find_existing.get()) != SQLITE_ROW) {
                 throw std::runtime_error("Could not look up container name: " + std::string(sqlite3_errmsg(connection.get())));

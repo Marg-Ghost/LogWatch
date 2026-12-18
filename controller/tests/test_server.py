@@ -76,14 +76,27 @@ class ServerAssessmentTests(unittest.TestCase):
                 server._read_error_context(42)
 
     def test_assessment_failure_message_covers_both_ai_providers(self):
+        provider_error = RuntimeError("provider unavailable: secret-token-should-not-be-logged")
         with patch.object(server.CPP_CHECK_CLIENT, "request_container_check", return_value={"return_code": 1}), \
                 patch.object(server, "_read_error_context", return_value={"1": "ERROR startup"}), \
-                patch("ai.ai_connect.send_error_message", side_effect=RuntimeError("provider unavailable")):
-            with self.assertRaises(HTTPException) as error:
-                asyncio.run(server.request_container_type_1(42))
+                patch("ai.ai_connect.send_error_message", side_effect=provider_error), \
+                patch.dict("os.environ", {
+                    "AI_PROVIDER": "gemini",
+                    "GEMINI_API_KEY": "secret-token-should-not-be-logged",
+                }):
+            with self.assertLogs(server.LOGGER, level="ERROR") as captured_logs:
+                with self.assertRaises(HTTPException) as error:
+                    asyncio.run(server.request_container_type_1(42))
 
         self.assertEqual(error.exception.status_code, 502)
         self.assertIn("AI_PROVIDER", error.exception.detail)
+        log_output = "\n".join(captured_logs.output)
+        self.assertIn("gemini", log_output)
+        self.assertIn("RuntimeError", log_output)
+        self.assertIn("provider unavailable", log_output)
+        self.assertIn("[redacted]", log_output)
+        self.assertNotIn("secret-token-should-not-be-logged", log_output)
+        self.assertNotIn("secret-token-should-not-be-logged", error.exception.detail)
 
     def test_inventory_result_route_keeps_integer_status_handling(self):
         self.assertEqual(asyncio.run(server.answer_type2(0)), {"status": "no_changes"})

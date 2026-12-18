@@ -196,18 +196,38 @@ void test_database_reads_writes_and_failures() {
             "Existing container metadata must not be overwritten");
     sqlite3_close(raw_database);
 
+    sqlite3_open(path.string().c_str(), &raw_database);
+    execute_sql(raw_database,
+        "INSERT INTO database_deamon (name, status, importance, type) VALUES ('service-record', 'running', 7, 'service');");
+    sqlite3_close(raw_database);
+    database.save_error_entry("2", {{1, "stale container error"}});
+
     database.update_docker_inventory({{"existing", "exited"}, {"active", "running"}});
     sqlite3_open(path.string().c_str(), &raw_database);
     require(query_integer(raw_database, "SELECT COUNT(*) FROM database_deamon") == 3,
-            "Inventory refresh must retain rows that are no longer in Docker");
+            "Inventory refresh must retain the current containers and non-container records");
     require(query_text(raw_database, "SELECT status FROM database_deamon WHERE name = 'existing'") == "exited",
             "Inventory refresh must update the state of existing containers");
     require(query_text(raw_database, "SELECT status FROM database_deamon WHERE name = 'active'") == "running",
             "Inventory refresh must add new containers with their current state");
-    require(query_text(raw_database, "SELECT status FROM database_deamon WHERE name = 'new'") == "not_found",
-            "Inventory refresh must mark retained stale rows as not found");
+    require(query_integer(raw_database, "SELECT COUNT(*) FROM database_deamon WHERE name = 'new'") == 0,
+            "Inventory refresh must delete container rows absent from Docker");
+    require(query_integer(raw_database, "SELECT COUNT(*) FROM database_deamon_errors WHERE id = 2") == 0,
+            "Deleting a container must cascade to its stored errors");
+    require(query_integer(raw_database, "SELECT COUNT(*) FROM database_deamon WHERE name = 'service-record'") == 1,
+            "Inventory refresh must not delete records that are not containers");
     require(query_integer(raw_database, "SELECT importance FROM database_deamon WHERE name = 'existing'") == 3,
             "Inventory refresh must preserve existing container metadata");
+    sqlite3_close(raw_database);
+
+    require_throws([&database] {
+        database.update_docker_inventory({{"existing", "paused"}, {"", "running"}});
+    }, "Invalid inventory must fail without committing partial changes");
+    sqlite3_open(path.string().c_str(), &raw_database);
+    require(query_text(raw_database, "SELECT status FROM database_deamon WHERE name = 'existing'") == "exited",
+            "A failed inventory refresh must roll back status changes");
+    require(query_integer(raw_database, "SELECT COUNT(*) FROM database_deamon WHERE name = 'active'") == 1,
+            "A failed inventory refresh must not delete or add rows");
     sqlite3_close(raw_database);
 
     database.save_error_entry("1", {{2, "quoted \"error\"\nline"}});
@@ -225,6 +245,14 @@ void test_database_reads_writes_and_failures() {
     sqlite3_close(raw_database);
     require_throws([&database] { database.save_error_entry("99", {{1, "orphan"}}); },
                    "Foreign-key failures must be surfaced");
+
+    database.update_docker_inventory({});
+    sqlite3_open(path.string().c_str(), &raw_database);
+    require(query_integer(raw_database, "SELECT COUNT(*) FROM database_deamon WHERE type = 'container'") == 0,
+            "A successful empty inventory must remove all container records");
+    require(query_integer(raw_database, "SELECT COUNT(*) FROM database_deamon WHERE name = 'service-record'") == 1,
+            "An empty inventory must preserve non-container records");
+    sqlite3_close(raw_database);
 
     const auto missing_path = directory.file("missing.db");
     require_throws([&missing_path] { Database missing(missing_path.string(), "database_deamon"); },

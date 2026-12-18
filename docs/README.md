@@ -145,10 +145,24 @@ Modelldaten bleiben im Volume erhalten. Modell und Gemini-Variante lassen sich
 gewählten Startbefehl. Für ein anderes Ollama-Modell setze `OLLAMA_MODEL` in
 der Shell vor dem Start, zum Beispiel `OLLAMA_MODEL=llama3.2 bash start.sh ollama`.
 
+Eine KI-Auswertung wird erst angefordert, wenn bei einem Container auf **Check
+errors with AI** geklickt wird und der Fehlercheck Logzeilen findet. Die
+Ergebnisse bleiben im aktuellen Browser-Tab erhalten, solange dieselben
+Fehlerdaten vorliegen. Gemini ist der Standardanbieter und benötigt
+`GEMINI_API_KEY` in `.env`; bei Ollama müssen Dienst und Modell verfügbar sein.
+Bei einem Fehler zeigt die Oberfläche einen Hinweis an. Das Serverprotokoll
+enthält den ausgewählten Anbieter und die Fehlerursache. Der konfigurierte
+Gemini-Schlüssel und die Ollama-URL werden dort redigiert; im Browser bleibt die
+Fehlermeldung allgemein und enthält keine Zugangsdaten.
+
 Die SQLite-Datenbank und die Chroma-Daten liegen in getrennten benannten
 Volumes und bleiben bei Container-Neuerstellung erhalten. Der Start legt das
-SQLite-Schema mit `CREATE TABLE IF NOT EXISTS` an und löscht keine vorhandenen
-Datensätze. `docker compose logs -f logwatch` zeigt die Prozessprotokolle;
+SQLite-Schema mit `CREATE TABLE IF NOT EXISTS` an. Beim Start des Checkers und
+bei **Refresh inventory** wird der Bestand mit `docker ps -a` abgeglichen:
+gestoppte Container bleiben enthalten, aber nicht mehr vorhandene Container und
+ihre gespeicherten Fehlerdaten werden gelöscht. Schlägt der Docker-Scan fehl,
+bleibt der gespeicherte Bestand unverändert. `docker compose logs -f logwatch`
+zeigt die Prozessprotokolle;
 `docker compose down` entfernt die Container, lässt die Daten-Volumes aber
 bestehen. Das Ollama-Modell wird nur mit `docker compose down -v` gelöscht.
 

@@ -2,6 +2,7 @@
 #Server
 import ipaddress
 import json
+import logging
 import os
 import re
 import subprocess
@@ -24,6 +25,7 @@ from sys_intel.get_sys_info import Dashboard
 from controller import check_client as CPP_CHECK_CLIENT
 
 
+LOGGER = logging.getLogger(__name__)
 WEBDIR = ROOT / "web"
 
 app = FastAPI()
@@ -243,6 +245,22 @@ def _read_error_context(container_id: int) -> dict[str, str]:
     return errors
 
 
+def _log_ai_assessment_failure(error: Exception) -> None:
+    configured_provider = os.environ.get("AI_PROVIDER", "gemini").strip().lower()
+    provider = configured_provider if configured_provider in ("gemini", "ollama") else "invalid"
+    detail = str(error)
+    for setting in ("GEMINI_API_KEY", "OLLAMA_BASE_URL"):
+        secret = os.environ.get(setting)
+        if secret:
+            detail = detail.replace(secret, "[redacted]")
+    LOGGER.error(
+        "AI error assessment failed (provider=%s, error_type=%s, detail=%s)",
+        provider,
+        type(error).__name__,
+        detail,
+    )
+
+
 @app.post("/server_status/basic/request_type_1/{container_id}")
 async def request_container_type_1(container_id: int):
     try:
@@ -260,6 +278,7 @@ async def request_container_type_1(container_id: int):
         import ai.ai_connect as AI
         assessment = AI.send_error_message(error_context)
     except Exception as error:
+        _log_ai_assessment_failure(error)
         raise HTTPException(
             status_code=502,
             detail="Error assessment failed; verify AI_PROVIDER and the selected provider configuration, then check server logs.",
@@ -287,6 +306,7 @@ async def answer_type_1(id: int, return_code: int):
             raise ValueError("The C++ server reported errors but stored no error context")
         assessment = AI.send_error_message(error_context)
     except Exception as error:
+        _log_ai_assessment_failure(error)
         raise HTTPException(
             status_code=502,
             detail="Error assessment failed; verify AI_PROVIDER and the selected provider configuration, then check server logs.",
