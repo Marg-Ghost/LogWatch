@@ -10,6 +10,7 @@ from unittest.mock import patch
 from fastapi import HTTPException
 from fastapi.testclient import TestClient
 from starlette.requests import Request
+from ai.ai_queue import AIQueueFullError
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
@@ -100,6 +101,73 @@ class ServerAssessmentTests(unittest.TestCase):
 
     def test_inventory_result_route_keeps_integer_status_handling(self):
         self.assertEqual(asyncio.run(server.answer_type2(0)), {"status": "no_changes"})
+
+    def test_full_ai_queue_returns_service_unavailable(self):
+        class FullQueue:
+            def submit(self, *arguments, **options):
+                raise AIQueueFullError("queue is full")
+
+        with patch.object(server, "AI_QUEUE", FullQueue()), \
+                patch.object(server.CPP_CHECK_CLIENT, "request_container_check", return_value={"return_code": 1}), \
+                patch.object(server, "_read_error_context", return_value={"1": "ERROR startup"}):
+            with self.assertRaises(HTTPException) as error:
+                asyncio.run(server.request_container_type_1(42))
+
+        self.assertEqual(error.exception.status_code, 503)
+        self.assertIn("queue is full", error.exception.detail)
+
+
+class ImportanceEndpointTests(unittest.TestCase):
+    def test_importance_endpoint_saves_value(self):
+        with patch.object(server.COMMON_DOCKER, "set_importance", return_value=True) as update, TestClient(
+                server.app,
+                base_url="http://127.0.0.1:9000",
+                client=("127.0.0.1", 12345),
+        ) as client:
+            response = client.put(
+                "/containers/42/importance",
+                json={"importance": 5},
+                headers={"origin": "http://127.0.0.1:9000"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {"id": 42, "importance": 5})
+        update.assert_called_once_with(42, 5)
+
+    def test_importance_endpoint_rejects_out_of_range_and_boolean_values(self):
+        with patch.object(server.COMMON_DOCKER, "set_importance") as update, TestClient(
+                server.app,
+                base_url="http://127.0.0.1:9000",
+                client=("127.0.0.1", 12345),
+        ) as client:
+            invalid_range = client.put(
+                "/containers/42/importance",
+                json={"importance": 6},
+                headers={"origin": "http://127.0.0.1:9000"},
+            )
+            invalid_type = client.put(
+                "/containers/42/importance",
+                json={"importance": True},
+                headers={"origin": "http://127.0.0.1:9000"},
+            )
+
+        self.assertEqual(invalid_range.status_code, 422)
+        self.assertEqual(invalid_type.status_code, 422)
+        update.assert_not_called()
+
+    def test_importance_endpoint_returns_not_found_for_unknown_container(self):
+        with patch.object(server.COMMON_DOCKER, "set_importance", return_value=False), TestClient(
+                server.app,
+                base_url="http://127.0.0.1:9000",
+                client=("127.0.0.1", 12345),
+        ) as client:
+            response = client.put(
+                "/containers/999/importance",
+                json={"importance": 2},
+                headers={"origin": "http://127.0.0.1:9000"},
+            )
+
+        self.assertEqual(response.status_code, 404)
 
 
 class LocalActionsTests(unittest.TestCase):

@@ -81,7 +81,7 @@ test("container details explain how to request a missing AI assessment", () => {
 
     hooks.show_container_details({id: 7, name: "api", errors: {"1": "ERROR startup"}});
 
-    assert.match(elements.get("assessment-rating").textContent, /Check logs \(AI if errors are detected\)/);
+    assert.match(elements.get("assessment-rating").textContent, /Select ‘Check logs’ to request one\./);
     assert.match(elements.get("solution-text").textContent, /GEMINI_API_KEY/);
     assert.match(elements.get("solution-text").textContent, /Ollama/);
 });

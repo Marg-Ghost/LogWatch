@@ -33,7 +33,27 @@ class Database:
         path = Path(self.servers).expanduser().resolve()
         if not path.is_file():
             raise FileNotFoundError(f"SQLite database does not exist: {path}")
-        return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+        return sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=10)
+
+    def set_importance(self, container_id: int, importance: int) -> bool:
+        if isinstance(container_id, bool) or not isinstance(container_id, int) or container_id <= 0:
+            raise ValueError("Container id must be a positive integer")
+        if isinstance(importance, bool) or not isinstance(importance, int) or not 0 <= importance <= 5:
+            raise ValueError("Importance must be an integer from 0 to 5")
+
+        path = Path(self.servers).expanduser().resolve()
+        if not path.is_file():
+            raise FileNotFoundError(f"SQLite database does not exist: {path}")
+        connection = sqlite3.connect(path, timeout=10)
+        try:
+            with connection:
+                cursor = connection.execute(
+                    "UPDATE database_deamon SET importance = ? WHERE id = ?",
+                    (importance, container_id),
+                )
+                return cursor.rowcount == 1
+        finally:
+            connection.close()
 
     def get_data_from_database(self, select_collums: list | str, where_collum: str = None, where_value: str = None) -> dict:
         table = self._validate_identifier(self.table)
@@ -68,7 +88,7 @@ class Database:
                        e.error_messages
                 FROM database_deamon AS d
                 LEFT JOIN database_deamon_errors AS e ON e.id = d.id
-                ORDER BY d.id
+                ORDER BY d.importance DESC, d.name COLLATE NOCASE, d.id
             """).fetchall()
         finally:
             connection.close()

@@ -112,13 +112,10 @@ async function load_all_server(){
 
             const meta = document.createElement("dl");
             meta.className = "container-meta";
-            const importanceValue = container.importance !== undefined && container.importance !== null ?
-                container.importance : "unknown";
             for (const [label, value] of [
                 ["Last updated", format_date(container.last_updated)],
                 ["Type", container.type || "unknown"],
-                ["Version", container.version || "unknown"],
-                ["Importance", importanceValue]
+                ["Version", container.version || "unknown"]
             ]) {
                 const term = document.createElement("dt");
                 term.textContent = label;
@@ -126,6 +123,24 @@ async function load_all_server(){
                 description.textContent = value;
                 meta.append(term, description);
             }
+
+            const importanceLabel = document.createElement("dt");
+            importanceLabel.textContent = "Importance";
+            const importanceValue = document.createElement("dd");
+            const importanceSelect = document.createElement("select");
+            importanceSelect.className = "importance-select";
+            importanceSelect.setAttribute("aria-label", `Importance for ${container.name || `Container ${container.id}`}`);
+            for (let importance = 0; importance <= 5; importance += 1) {
+                const option = document.createElement("option");
+                option.value = String(importance);
+                option.textContent = String(importance);
+                importanceSelect.appendChild(option);
+            }
+            importanceSelect.value = String(Number.isInteger(container.importance) && container.importance >= 0 && container.importance <= 5 ?
+                container.importance : 0);
+            importanceSelect.addEventListener("change", () => update_container_importance(container, importanceSelect));
+            importanceValue.appendChild(importanceSelect);
+            meta.append(importanceLabel, importanceValue);
 
             const count = document.createElement("p");
             count.className = `problem-count${problemCount > 0 ? " has-problems" : ""}`;
@@ -136,7 +151,7 @@ async function load_all_server(){
             const checkButton = document.createElement("button");
             checkButton.type = "button";
             checkButton.className = "check-container";
-            checkButton.textContent = "Check logs (AI if errors are detected)";
+            checkButton.textContent = "Check logs";
             const checkStatus = document.createElement("span");
             checkStatus.className = "check-status";
             checkStatus.setAttribute("role", "status");
@@ -189,6 +204,31 @@ function format_date(value) {
     return Number.isNaN(date.getTime()) ? String(value) : date.toLocaleString();
 }
 
+async function update_container_importance(container, select) {
+    const previousImportance = String(Number.isInteger(container.importance) ? container.importance : 0);
+    const importance = Number(select.value);
+    select.disabled = true;
+    try {
+        const response = await fetch(`/containers/${encodeURIComponent(container.id)}/importance`, {
+            method: "PUT",
+            headers: {"Content-Type": "application/json"},
+            body: JSON.stringify({importance})
+        });
+        const result = await response.json();
+        if (!response.ok) {
+            throw new Error(typeof result.detail === "string" ? result.detail : `Request failed (${response.status})`);
+        }
+        container.importance = result.importance;
+        await load_all_server();
+        loadStatus.textContent = `Importance for ${container.name || `Container ${container.id}`} set to ${result.importance}.`;
+    } catch (error) {
+        select.value = previousImportance;
+        loadStatus.textContent = `Could not update importance: ${error.message}`;
+    } finally {
+        select.disabled = false;
+    }
+}
+
 function show_container_details(container) {
     selectedContainer = container;
     selectedErrorIndex = 0;
@@ -232,7 +272,7 @@ function render_selected_error() {
         `Severity: ${assessment.severity_score}/10 — ${assessment.severity_label} (confidence ${Math.round(assessment.confidence * 100)}%)` :
         (selectedErrors.length === 0 ?
             (selectedContainer.lastCheckNoMatches ? "No AI assessment was requested." : "No AI assessment has been requested yet.") :
-            "No AI assessment is saved for these errors. Select ‘Check logs (AI if errors are detected)’ to request one.");
+            "No AI assessment is saved for these errors. Select ‘Check logs’ to request one.");
     const assessmentDetails = assessment ? [
         assessment.summary,
         assessment.root_causes.length ? `Possible causes:\n- ${assessment.root_causes.join("\n- ")}` : "",
@@ -243,13 +283,13 @@ function render_selected_error() {
         (selectedErrors.length === 0 && selectedContainer.lastCheckNoMatches ?
             "The log checker found no matching error keywords, so AI was not called." :
             (selectedErrors.length === 0 ?
-                "Select ‘Check logs (AI if errors are detected)’ to scan this container." :
+                "Select ‘Check logs’ to scan this container." :
                 "If the analysis request fails, check the status beside the button and the server logs. Gemini requires GEMINI_API_KEY; Ollama requires a running service and an installed model."));
 }
 
 async function check_container(container, button, status) {
     button.disabled = true;
-    status.textContent = "Checking logs and requesting AI assessment...";
+    status.textContent = "Checking logs; an AI request will wait its turn in the queue...";
     try {
         const response = await fetch(`/server_status/basic/request_type_1/${encodeURIComponent(container.id)}`, {
             method: "POST"

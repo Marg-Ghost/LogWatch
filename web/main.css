@@ -291,6 +291,27 @@ main {
     white-space: nowrap;
 }
 
+.importance-select {
+    min-width: 64px;
+    padding: 5px 7px;
+    border: 1px solid var(--border-color);
+    border-radius: 5px;
+    background: #202e41;
+    color: var(--text-color);
+    font: inherit;
+    font-size: 12px;
+}
+
+.importance-select:focus-visible {
+    outline: 2px solid var(--accent-color);
+    outline-offset: 2px;
+}
+
+.importance-select:disabled {
+    cursor: wait;
+    opacity: 0.65;
+}
+
 .problem-count {
     margin: 0;
     padding: 4px 8px;

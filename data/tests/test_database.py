@@ -66,6 +66,36 @@ class SharedDatabaseTests(unittest.TestCase):
         self.assertEqual(result["data"][0]["errors"], {"1": "test error"})
         self.assertEqual(result["data"][0]["problems"], 1)
 
+    def test_importance_updates_are_saved_and_containers_are_sorted_by_importance(self) -> None:
+        connection = sqlite3.connect(self.database_path)
+        try:
+            connection.executemany(
+                "INSERT INTO database_deamon (name, status, importance, type) VALUES (?, ?, ?, ?)",
+                [
+                    ("z-low", "running", 1, "container"),
+                    ("beta", "running", 4, "container"),
+                    ("Alpha", "running", 4, "container"),
+                ],
+            )
+            connection.commit()
+        finally:
+            connection.close()
+
+        database = Database(str(self.database_path), "database_deamon")
+        self.assertTrue(database.set_importance(1, 5))
+        self.assertFalse(database.set_importance(999, 3))
+        result = database.get_docker_container_data()
+
+        self.assertEqual([container["name"] for container in result["data"]], ["z-low", "Alpha", "beta"])
+        self.assertEqual(result["data"][0]["importance"], 5)
+
+    def test_importance_rejects_values_outside_zero_to_five_and_booleans(self) -> None:
+        database = Database(str(self.database_path), "database_deamon")
+
+        for value in (-1, 6, True, 2.5):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                database.set_importance(1, value)
+
     def test_initializer_reports_sqlite_failures(self) -> None:
         missing_parent_path = Path(self.temporary_directory.name) / "missing" / "Docker.db"
         error_output = StringIO()

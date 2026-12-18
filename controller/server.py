@@ -1,10 +1,12 @@
 #external
 #Server
+import asyncio
 import ipaddress
 import json
 import logging
 import os
 import re
+import sqlite3
 import subprocess
 import sys
 from urllib.parse import urlsplit
@@ -12,6 +14,7 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, conint
 from starlette.concurrency import run_in_threadpool
 import uvicorn
 #System
@@ -23,6 +26,7 @@ if str(ROOT) not in sys.path:
 
 from sys_intel.get_sys_info import Dashboard
 from controller import check_client as CPP_CHECK_CLIENT
+from ai.ai_queue import AIQueueFullError, AIRequestQueue
 
 
 LOGGER = logging.getLogger(__name__)
@@ -39,6 +43,11 @@ from data.get_data import Database, get_database_path
 DATABASE_PATH = get_database_path()
 COMMON_DOCKER = Database(str(DATABASE_PATH), "database_deamon")
 ERROR_DOCKER = Database(str(DATABASE_PATH), "database_deamon_errors")
+AI_QUEUE = AIRequestQueue(max_pending=int(os.environ.get("AI_QUEUE_MAX_PENDING", "10")))
+
+
+class ImportanceUpdate(BaseModel):
+    importance: conint(strict=True, ge=0, le=5)
 
 #########################################################
 #Frontend
@@ -67,6 +76,23 @@ async def get_all_servers() -> dict[str, list[dict]]:
 @app.get("/load_sys_info")
 async def get_sys_info() -> dict:
     return Dashboard().get_all_data()
+
+
+@app.put("/containers/{container_id}/importance")
+async def update_container_importance(container_id: int, update: ImportanceUpdate, request: Request) -> dict[str, int]:
+    _require_local_browser_request(request)
+    try:
+        updated = await run_in_threadpool(COMMON_DOCKER.set_importance, container_id, update.importance)
+    except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
+        raise HTTPException(status_code=503, detail="Container importance could not be saved") from error
+    if not updated:
+        raise HTTPException(status_code=404, detail="Container was not found in the inventory")
+    return {"id": container_id, "importance": update.importance}
+
+
+@app.get("/ai/queue")
+async def get_ai_queue_status() -> dict[str, int | bool]:
+    return AI_QUEUE.status()
 
 # setter
 def set_all_servers():
@@ -264,7 +290,7 @@ def _log_ai_assessment_failure(error: Exception) -> None:
 @app.post("/server_status/basic/request_type_1/{container_id}")
 async def request_container_type_1(container_id: int):
     try:
-        result = CPP_CHECK_CLIENT.request_container_check(container_id)
+        result = await run_in_threadpool(CPP_CHECK_CLIENT.request_container_check, container_id)
     except (OSError, RuntimeError, ValueError) as error:
         raise HTTPException(status_code=502, detail=f"Container check failed: {error}") from error
 
@@ -275,8 +301,9 @@ async def request_container_type_1(container_id: int):
         error_context = _read_error_context(container_id)
         if not error_context:
             raise ValueError("The C++ server reported errors but stored no error context")
-        import ai.ai_connect as AI
-        assessment = AI.send_error_message(error_context)
+        assessment = await _queue_error_assessment(container_id, error_context)
+    except HTTPException:
+        raise
     except Exception as error:
         _log_ai_assessment_failure(error)
         raise HTTPException(
@@ -299,12 +326,13 @@ async def answer_type_1(id: int, return_code: int):
     if return_code == 0:
         return {"id": id, "assessment": None, "solution": "No errors detected."}
 
-    import ai.ai_connect as AI
     try:
         error_context = _read_error_context(id)
         if not error_context:
             raise ValueError("The C++ server reported errors but stored no error context")
-        assessment = AI.send_error_message(error_context)
+        assessment = await _queue_error_assessment(id, error_context)
+    except HTTPException:
+        raise
     except Exception as error:
         _log_ai_assessment_failure(error)
         raise HTTPException(
@@ -312,6 +340,21 @@ async def answer_type_1(id: int, return_code: int):
             detail="Error assessment failed; verify AI_PROVIDER and the selected provider configuration, then check server logs.",
         ) from error
     return {"id": id, "assessment": assessment, "solution": assessment["summary"]}
+
+
+def _send_ai_error_message(error_context: dict[str, str]) -> dict:
+    import ai.ai_connect as AI
+
+    return AI.send_error_message(error_context)
+
+
+async def _queue_error_assessment(container_id: int, error_context: dict[str, str]) -> dict:
+    context_key = json.dumps(error_context, sort_keys=True, separators=(",", ":"))
+    try:
+        future = AI_QUEUE.submit((container_id, context_key), _send_ai_error_message, error_context)
+    except AIQueueFullError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+    return await asyncio.shield(asyncio.wrap_future(future))
 
 
 @app.post("/server_status/basic/settings/get_total_server/{return_code}")

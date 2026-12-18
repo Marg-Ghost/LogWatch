@@ -147,8 +147,14 @@ der Shell vor dem Start, zum Beispiel `OLLAMA_MODEL=llama3.2 bash start.sh ollam
 
 Eine KI-Auswertung wird erst angefordert, wenn bei einem Container auf **Check
 errors with AI** geklickt wird und der Fehlercheck Logzeilen findet. Die
-Ergebnisse bleiben im aktuellen Browser-Tab erhalten, solange dieselben
-Fehlerdaten vorliegen. Gemini ist der Standardanbieter und benötigt
+Anfragen werden in einer FIFO-Warteschlange nacheinander bearbeitet. Gleiche
+Anfragen für denselben Container und denselben Fehlerkontext teilen sich eine
+Auswertung; höchstens zehn weitere Aufträge warten standardmäßig. Bei voller
+Warteschlange antwortet der Server mit `503`; die Grenze kann über
+`AI_QUEUE_MAX_PENDING` in der `.env` angepasst werden (Standard `10`). Der
+Queue-Status ist unter `/ai/queue` abrufbar. Die Ergebnisse bleiben im aktuellen
+Browser-Tab erhalten, solange dieselben Fehlerdaten vorliegen. Gemini ist der
+Standardanbieter und benötigt
 `GEMINI_API_KEY` in `.env`; bei Ollama müssen Dienst und Modell verfügbar sein.
 Bei einem Fehler zeigt die Oberfläche einen Hinweis an. Das Serverprotokoll
 enthält den ausgewählten Anbieter und die Fehlerursache. Der konfigurierte
@@ -162,6 +168,10 @@ dass keine Schlüsselwörter gefunden und deshalb keine AI-Auswertung
 angefordert wurde. Im Dashboard sind beendete (`exited`) Container zunächst
 ausgeblendet; über **Show exited containers** lassen sie sich einblenden.
 Dadurch werden Container weder gelöscht noch aus Docker entfernt.
+
+Die Importance jedes Containers lässt sich in seiner Karte auf einer Skala von
+`0` bis `5` einstellen. Die Werte werden in SQLite gespeichert; die Liste ist
+absteigend nach Importance und bei gleichem Wert alphabetisch sortiert.
 
 Die SQLite-Datenbank und die Chroma-Daten liegen in getrennten benannten
 Volumes und bleiben bei Container-Neuerstellung erhalten. Der Start legt das
