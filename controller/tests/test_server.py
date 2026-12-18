@@ -169,6 +169,38 @@ class ImportanceEndpointTests(unittest.TestCase):
 
         self.assertEqual(response.status_code, 404)
 
+    def test_importance_endpoint_allows_same_origin_request_from_docker_bridge(self):
+        with patch.object(server.COMMON_DOCKER, "set_importance", return_value=True) as update, TestClient(
+                server.app,
+                base_url="http://192.0.2.20:9000",
+                client=("172.22.0.1", 12345),
+        ) as client:
+            response = client.put(
+                "/containers/42/importance",
+                json={"importance": 3},
+                headers={"origin": "http://192.0.2.20:9000"},
+            )
+
+        self.assertEqual(response.status_code, 200)
+        update.assert_called_once_with(42, 3)
+
+    def test_importance_endpoint_rejects_cross_origin_request(self):
+        with patch.object(server.COMMON_DOCKER, "set_importance") as update, TestClient(
+                server.app,
+                base_url="http://192.0.2.20:9000",
+                client=("172.22.0.1", 12345),
+        ) as client:
+            foreign = client.put(
+                "/containers/42/importance",
+                json={"importance": 3},
+                headers={"origin": "http://evil.example"},
+            )
+            missing = client.put("/containers/42/importance", json={"importance": 3})
+
+        self.assertEqual(foreign.status_code, 403)
+        self.assertEqual(missing.status_code, 403)
+        update.assert_not_called()
+
 
 class LocalActionsTests(unittest.TestCase):
     def test_local_same_origin_request_is_allowed(self):
@@ -183,6 +215,33 @@ class LocalActionsTests(unittest.TestCase):
     def test_cross_origin_request_is_rejected(self):
         with self.assertRaises(HTTPException) as error:
             server._require_local_browser_request(local_request(origin="http://localhost:9000"))
+
+        self.assertEqual(error.exception.status_code, 403)
+
+    def test_configured_admin_network_allows_same_origin_request(self):
+        request = local_request(client_host="172.22.0.1", origin="http://192.0.2.20:9000", host="192.0.2.20:9000")
+        with patch.dict("os.environ", {"LOGWATCH_ADMIN_NETWORKS": "invalid, 172.22.0.0/16"}):
+            server._require_local_browser_request(request)
+
+    def test_ipv4_mapped_client_matches_admin_network(self):
+        request = local_request(client_host="::ffff:198.51.100.7", origin="http://192.0.2.20:9000", host="192.0.2.20:9000")
+        with patch.dict("os.environ", {"LOGWATCH_ADMIN_NETWORKS": "198.51.100.7"}):
+            server._require_local_browser_request(request)
+
+    def test_unlisted_client_is_rejected_even_with_admin_networks(self):
+        request = local_request(client_host="203.0.113.5", origin="http://192.0.2.20:9000", host="192.0.2.20:9000")
+        with patch.dict("os.environ", {"LOGWATCH_ADMIN_NETWORKS": "172.22.0.0/16"}):
+            with self.assertRaises(HTTPException) as error:
+                server._require_local_browser_request(request)
+
+        self.assertEqual(error.exception.status_code, 403)
+        self.assertIn("LOGWATCH_ADMIN_NETWORKS", error.exception.detail)
+
+    def test_admin_network_still_requires_same_origin(self):
+        request = local_request(client_host="172.22.0.1", origin="http://evil.example", host="192.0.2.20:9000")
+        with patch.dict("os.environ", {"LOGWATCH_ADMIN_NETWORKS": "172.22.0.0/16"}):
+            with self.assertRaises(HTTPException) as error:
+                server._require_local_browser_request(request)
 
         self.assertEqual(error.exception.status_code, 403)
 

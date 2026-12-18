@@ -106,6 +106,8 @@ Die Oberfläche bietet zwei lokale Aktionen:
 
 Beide Aktionen sind auf Loopback-Verbindungen mit passendem Browser-Origin begrenzt. Es gibt noch keine Anmeldung oder Rollenverwaltung: Port `9000` deshalb nicht öffentlich freigeben und die Anwendung nicht hinter einem Proxy betreiben, der den lokalen Zugriffsschutz umgeht. Der Git-Pull verändert den Projektquellcode; ein Container-Neustart unterbricht den Dienst kurzzeitig. Für den Neustart braucht der Controller Zugriff auf die Docker-CLI und den Docker-Daemon.
 
+Im Docker-Betrieb sieht der Controller statt `127.0.0.1` die Adresse des Docker-Netzwerks (z. B. `172.22.0.1`) oder die IP des Browsers; beide Aktionen antworten dann mit `403`. Vertrauenswürdige Client-Adressen lassen sich über `LOGWATCH_ADMIN_NETWORKS` in der `.env` freigeben (kommagetrennte IPs oder CIDR-Netze, z. B. `LOGWATCH_ADMIN_NETWORKS=192.168.1.20`). Der Browser-Origin muss weiterhin zur aufgerufenen Adresse passen. Gib die Docker-Gateway-Adresse nur frei, wenn der Port ausschließlich an `127.0.0.1` gebunden ist, da sonst je nach Docker-Konfiguration auch fremde Clients unter dieser Adresse erscheinen können. Das Ändern der Importance ist eine reine Metadaten-Änderung und verlangt nur denselben Browser-Origin.
+
 ## Start mit Docker Compose
 
 Docker Compose startet FastAPI und den C++-Checker gemeinsam in einem Container,

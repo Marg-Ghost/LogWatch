@@ -80,7 +80,7 @@ async def get_sys_info() -> dict:
 
 @app.put("/containers/{container_id}/importance")
 async def update_container_importance(container_id: int, update: ImportanceUpdate, request: Request) -> dict[str, int]:
-    _require_local_browser_request(request)
+    _require_same_origin_request(request)
     try:
         updated = await run_in_threadpool(COMMON_DOCKER.set_importance, container_id, update.importance)
     except (OSError, RuntimeError, ValueError, sqlite3.Error) as error:
@@ -101,21 +101,71 @@ def set_all_servers():
     return names
 
 
-def _require_local_browser_request(request: Request) -> None:
-    client = request.client
-    try:
-        client_is_local = client is not None and ipaddress.ip_address(client.host).is_loopback
-    except ValueError:
-        client_is_local = False
+SAME_ORIGIN_REQUIRED = "Same-origin browser access is required for this action"
+LOCAL_ACCESS_REQUIRED = (
+    "Local same-origin access is required for this action; "
+    "add your client address to LOGWATCH_ADMIN_NETWORKS to allow it"
+)
 
+
+def _require_same_origin_request(request: Request):
     host = request.headers.get("host", "")
     origin = request.headers.get("origin", "")
     try:
         parsed_origin = urlsplit(origin)
-        origin_host = parsed_origin.hostname
         _ = parsed_origin.port
     except ValueError as error:
-        raise HTTPException(status_code=403, detail="Local same-origin access is required for this action") from error
+        raise HTTPException(status_code=403, detail=SAME_ORIGIN_REQUIRED) from error
+
+    if not (
+        host
+        and origin
+        and parsed_origin.scheme in ("http", "https")
+        and parsed_origin.netloc.casefold() == host.casefold()
+        and parsed_origin.path in ("", "/")
+        and not parsed_origin.username
+        and not parsed_origin.password
+        and not parsed_origin.query
+        and not parsed_origin.fragment
+    ):
+        raise HTTPException(status_code=403, detail=SAME_ORIGIN_REQUIRED)
+    return parsed_origin
+
+
+def _admin_networks() -> list[ipaddress.IPv4Network | ipaddress.IPv6Network]:
+    networks = []
+    for entry in os.environ.get("LOGWATCH_ADMIN_NETWORKS", "").split(","):
+        entry = entry.strip()
+        if not entry:
+            continue
+        try:
+            networks.append(ipaddress.ip_network(entry, strict=False))
+        except ValueError:
+            LOGGER.warning("Ignoring invalid LOGWATCH_ADMIN_NETWORKS entry: %s", entry)
+    return networks
+
+
+def _client_address(request: Request) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    client = request.client
+    if client is None:
+        return None
+    try:
+        address = ipaddress.ip_address(client.host)
+    except ValueError:
+        return None
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        return address.ipv4_mapped
+    return address
+
+
+def _require_local_browser_request(request: Request) -> None:
+    try:
+        parsed_origin = _require_same_origin_request(request)
+    except HTTPException as error:
+        raise HTTPException(status_code=403, detail=LOCAL_ACCESS_REQUIRED) from error
+
+    client_address = _client_address(request)
+    origin_host = parsed_origin.hostname
     try:
         origin_is_local = origin_host == "localhost" or (
             origin_host is not None and ipaddress.ip_address(origin_host).is_loopback
@@ -123,20 +173,13 @@ def _require_local_browser_request(request: Request) -> None:
     except ValueError:
         origin_is_local = False
 
-    if not (
-        client_is_local
-        and host
-        and origin
-        and parsed_origin.scheme == request.url.scheme
-        and parsed_origin.netloc.casefold() == host.casefold()
-        and parsed_origin.path in ("", "/")
-        and not parsed_origin.username
-        and not parsed_origin.password
-        and not parsed_origin.query
-        and not parsed_origin.fragment
-        and origin_is_local
-    ):
-        raise HTTPException(status_code=403, detail="Local same-origin access is required for this action")
+    client_is_local = client_address is not None and client_address.is_loopback and origin_is_local
+    client_is_trusted = client_address is not None and any(
+        client_address in network for network in _admin_networks()
+    )
+    if not (client_is_local or client_is_trusted):
+        LOGGER.warning("Rejected local-only action from client %s", client_address)
+        raise HTTPException(status_code=403, detail=LOCAL_ACCESS_REQUIRED)
 
 
 def _git_pull_repository() -> dict[str, str]:
