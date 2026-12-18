@@ -13,8 +13,22 @@
             <span>LogWatch</span>
         </a>
         <nav class="navigation">
-            <a class="nav-item" href="/">Processes</a>
-            <a class="nav-item active" href="/general" aria-current="page">general</a>
+            <a class="nav-item" href="/">
+                <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <rect x="3.5" y="4.5" width="17" height="6" rx="1.5"></rect>
+                    <rect x="3.5" y="13.5" width="17" height="6" rx="1.5"></rect>
+                    <path d="M7 7.5h.01M7 16.5h.01"></path>
+                </svg>
+                <span class="nav-label">Processes</span>
+            </a>
+            <a class="nav-item active" href="/general" aria-current="page">
+                <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <path d="M4 18a8 8 0 1 1 16 0"></path>
+                    <path d="m12 14 4-4M7 18h10"></path>
+                    <circle cx="12" cy="14" r="1"></circle>
+                </svg>
+                <span class="nav-label">System</span>
+            </a>
         </nav>
     </aside>
 
@@ -30,8 +44,6 @@
             <p class="state-message">Loading system information...</p>
         </section>
     </main>
-    <div class="right-rail" aria-hidden="true">vvvvv</div>
-
     <script src="/web/general.js"></script>
 </body>
 </html>

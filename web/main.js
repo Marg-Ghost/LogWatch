@@ -91,34 +91,45 @@ async function load_all_server(){
             //also every entrie needs a button to call /server_status/basic/reqeust_type_1 to call if
             //a seerver needs checkup
             const problemCount = get_problem_count(container);
+            const normalizedStatus = String(container.status || "unknown").toLowerCase().replace(/[^a-z0-9_-]/g, "-");
             const card = document.createElement("article");
-            card.className = `container-card${problemCount > 0 ? " has-problems" : ""}`;
+            card.className = `container-card status-${normalizedStatus}${problemCount > 0 ? " has-problems" : ""}`;
+
+            const cardHeader = document.createElement("header");
+            cardHeader.className = "container-card-header";
 
             const title = document.createElement("button");
             title.className = "container-title";
             title.type = "button";
             title.textContent = container.name || `Container ${container.id}`;
+            title.setAttribute("title", title.textContent);
             title.addEventListener("click", () => show_container_details(container));
 
-            const meta = document.createElement("div");
+            const status = document.createElement("span");
+            status.className = "container-status";
+            status.textContent = container.status || "unknown";
+            cardHeader.append(title, status);
+
+            const meta = document.createElement("dl");
             meta.className = "container-meta";
-            const lastUpdated = document.createElement("p");
-            lastUpdated.textContent = `last updated: ${format_date(container.last_updated)}`;
-            const status = document.createElement("p");
-            status.textContent = `status: ${container.status || "unknown"}`;
-            const type = document.createElement("p");
-            type.textContent = `type: ${container.type || "unknown"}`;
-            const version = document.createElement("p");
-            version.textContent = `version: ${container.version || "unknown"}`;
-            const importance = document.createElement("p");
             const importanceValue = container.importance !== undefined && container.importance !== null ?
                 container.importance : "unknown";
-            importance.textContent = `importance: ${importanceValue}`;
-            meta.append(lastUpdated, status, type, version, importance);
+            for (const [label, value] of [
+                ["Last updated", format_date(container.last_updated)],
+                ["Type", container.type || "unknown"],
+                ["Version", container.version || "unknown"],
+                ["Importance", importanceValue]
+            ]) {
+                const term = document.createElement("dt");
+                term.textContent = label;
+                const description = document.createElement("dd");
+                description.textContent = value;
+                meta.append(term, description);
+            }
 
             const count = document.createElement("p");
-            count.className = "problem-count";
-            count.textContent = `${problemCount}-Problems`;
+            count.className = `problem-count${problemCount > 0 ? " has-problems" : ""}`;
+            count.textContent = `${problemCount} ${problemCount === 1 ? "problem" : "problems"}`;
 
             const actions = document.createElement("div");
             actions.className = "container-actions";
@@ -133,14 +144,11 @@ async function load_all_server(){
             checkButton.addEventListener("click", () => check_container(container, checkButton, checkStatus));
             actions.append(checkButton, checkStatus);
 
-            card.append(title, meta, count, actions);
-            if (problemCount > 0) {
-                const indicator = document.createElement("span");
-                indicator.className = "status-indicator";
-                indicator.setAttribute("role", "img");
-                indicator.setAttribute("aria-label", `${problemCount} problems`);
-                card.appendChild(indicator);
-            }
+            const footer = document.createElement("footer");
+            footer.className = "container-card-footer";
+            footer.append(count, actions);
+
+            card.append(cardHeader, meta, footer);
             containerList.appendChild(card);
         }
 
