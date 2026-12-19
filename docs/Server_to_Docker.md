@@ -1,77 +1,105 @@
-# Diffrent Types of  Adresses are specified in main.cpp - Diagramm for each :
-# case : 1
-````mermaid
----
-config:
-  htmlLabels: false
----
+# Server- und C++-Abläufe
+
+Der C++-Checker akzeptiert über TCP auf `127.0.0.1:9876` die Request-Typen 1
+und 2. Request-Typ 3 ist nicht implementiert. Die detaillierten Flows für
+Start, Inventar, Score, Importance und KI-Queue stehen in
+[Abläufe und Flowcharts](Ablaeufe.md).
+
+## Request-Typ 1: Logcheck
+
+```mermaid
 flowchart LR
-    %% Knoten definieren
-    Python[Python Controller\nserver.py]
-    DB_Top[(Containers DB\nName / ID)]
-    CPP[C++ Backend\nmain.cpp]
-    Docker([Docker Daemon\nLogs])
-    Detector[Error Detector\nDocker.h]
-    Score["Log Score / Lines\n[10 ... 1]\n(0 - 10)"]
-    DB_Bottom[(Errors DB\nDocker.db)]
+    UI[Containerkarte: Check logs] -->|POST mit Container-ID| API[FastAPI]
+    API -->|TCP JSON: type 1, id| Python[Python Controller]
+    Python -->|TCP JSON| CPP[C++ Checker]
+    CPP -->|ID nach Name auflösen| DB[(SQLite)]
+    CPP -->|docker logs --tail 10| Docker[Docker Daemon]
+    Docker --> Stack[Stack: bis zu 10 Logzeilen]
+    Stack --> Detect[Fehlerwortsuche und E-Funktion]
+    Detect --> Context[Fehlerzeile plus Trefferzahl-Kontext]
+    Context -->|Fehlerdaten speichern| DB
+    CPP -->|TCP-Antwort: return_code| Python
+    Python -->|Ergebnis| API
+    API -->|return_code 0: kein Treffer| UI
+    API -->|return_code 1: Kontext lesen| DB
+    DB -->|Incident-Kontext| API
+    API -->|KI-Auftrag| Queue[KI-Queue]
+    Queue -->|Analyseergebnis| API
+    API --> UI
+```
 
-    %% 1. Namens-Auflösung & Trigger
-    Python -->|ID| DB_Top
-    DB_Top -->|Name| Python
-    Python ==>|"Type = 1, ID"| CPP
-    CPP -->|ID| DB_Top
-    DB_Top -->|Name| CPP
+Der Einzelcheck unter `POST /server_status/basic/request_type_1/{container_id}`
+läuft vor der Analyse in einem Threadpool. Der C++-Checker liest die letzten
+zehn Docker-Logzeilen und speichert den ausgewählten Fehlerkontext in
+`database_deamon_errors`. Die E-Funktion ergibt sich aus der Anzahl gefundener
+Schlüsselwort-Treffer; sie ist ein interner Score, keine kalibrierte
+Fehlerwahrscheinlichkeit. Die Kontextauswahl verwendet derzeit direkt die
+Trefferzahl: ab sechs Treffern werden zusätzliche Zeilen um die jüngste
+Trefferzeile gewählt, bei weniger als sechs bleibt es bei dieser Zeile.
 
-    %% 2. Log-Abruf & Analyse
-    CPP -->|Name| Docker
-    Docker -->|last 10 log lines| Detector
-    CPP -->|Docker.h| Detector
-    Detector -.-> Score
+Die Oberfläche startet die KI-Analyse erst bei `return_code = 1`. Ein
+`return_code = 0` bedeutet, dass keine Schlüsselwort-Treffer gefunden wurden;
+die KI wird dann nicht aufgerufen. Der Batch-Endpunkt
+`POST /server_status/basic/request_type_1` sendet für die Datenbankeinträge
+nacheinander Typ-1-Checks nach Importance, fordert aber nicht selbst für jeden Treffer eine
+KI-Analyse an. Der ältere GET-Pfad mit dem Schreibfehler `reqeust_type_1` bleibt
+aus Kompatibilitätsgründen verfügbar.
 
-    %% 3. Rückmeldung & Error-Handling
-    CPP ==>|"0 / 1"| Python
-    CPP -->|"save selected errors"| DB_Bottom
-    Python -->|"read errors when return_code = 1"| DB_Bottom
+## Request-Typ 2: Inventar
 
-````
-# case 2
-The following diagram describes the C++ inventory-refresh flow. The
-`GET /load_all_servers` endpoint reads the container and error tables directly;
-`POST /server_status/basic/request_type_2` refreshes the inventory through C++.
-````mermaid
+`GET /load_all_servers` liest nur den gespeicherten Datenbestand. Er löst keinen
+Docker-Scan aus. **Refresh inventory** ruft
+`POST /server_status/basic/request_type_2` auf; außerdem versucht der C++-Checker
+beim Start einen Inventarscan.
+
+```mermaid
 flowchart LR
-    UI["Web UI / Client"] -->|"POST request_type_2"| API["FastAPI Endpoint<br/>server.py"]
-    API -->|"reqeust_type_2()"| Ctrl["Python Controller<br/>check_client.py"]
-    Ctrl -->|"TCP JSON request"| CPP["C++ Backend<br/>main.cpp (type 2)"]
-    CPP -->|"docker ps -a --format"| Daemon(["Docker Daemon<br/>Container-Liste"])
-    Daemon -->|"Namen und Status"| CPP
-    CPP -->|"update_docker_inventory()"| DB[("Shared SQLite DB<br/>database_deamon")]
-    CPP -->|"TCP JSON response"| Ctrl
-    Ctrl -->|"Result"| API
-    API -->|"Response"| UI
-````
+    Trigger[Start des Checkers oder Refresh inventory] --> API[FastAPI bei Refresh]
+    API -->|request_type_2| Python[Python Controller]
+    Python -->|TCP JSON: id 0, type 2| CPP[C++ Checker]
+    CPP -->|docker ps -a| Docker[Docker Daemon]
+    Docker -->|Name und Status| CPP
+    CPP -->|vollständiges Inventar| Tx[SQLite-Transaktion]
+    Tx -->|upsert Status und neue Container| DB[(SQLite)]
+    Tx -->|fehlende Container löschen| DB
+    DB -->|ON DELETE CASCADE: verknüpfte Fehler löschen| Errors[(Fehlerdaten)]
+    CPP -->|Ergebnis| Python
+    Python --> API
+    API -->|Dashboard anschließend neu laden| UI[Web UI]
+```
+
+Der Abgleich umfasst auch gestoppte Container (`docker ps -a`). Nach einem
+erfolgreichen und validierten Scan werden nicht mehr vorhandene Einträge des
+Typs `container` innerhalb derselben Transaktion gelöscht; ihre verknüpften
+Fehlerdaten werden per Fremdschlüssel-Cascade entfernt. Importance bestehender
+Container bleibt dabei erhalten. Schlägt Scan oder Transaktion fehl, wird die
+Transaktion zurückgerollt und das gespeicherte Inventar bleibt erhalten. Der
+Dashboard-GET-Endpunkt liest nur SQLite und zeigt daher bis zum nächsten
+erfolgreichen Scan den zuletzt gespeicherten Bestand. Ein Fehler beim initialen
+Scan wird protokolliert; der C++-Listener startet trotzdem weiter.
 
 ## Start- und Socket-Aufbau
 
 ### Aktueller Stand
 
-Debian Linux is the target runtime for the C++ socket and Docker CLI. FastAPI
-serves HTTP on port `9000`; the C++ process listens on loopback at
-`127.0.0.1:9876`. For each request, Python sends one newline-terminated JSON
-object (for example `{"id": 0, "type": 2}\n`) and waits for one JSON response
-before closing the connection.
+Debian Linux ist die Zielumgebung für C++-Socket und Docker-CLI. FastAPI
+bedient HTTP auf Port `9000`; der C++-Prozess lauscht auf Loopback unter
+`127.0.0.1:9876`. Für jede Anfrage sendet Python ein mit Zeilenumbruch
+abgeschlossenes JSON-Objekt (zum Beispiel `{"id": 0, "type": 2}\n`) und wartet auf eine JSON-Antwort,
+bevor die Verbindung geschlossen wird.
 
-For type `1`, C++ resolves the container name from SQLite, runs
-`docker logs --tail 10 <name>` with separate process arguments, evaluates the
-last ten lines, and stores selected errors in `database_deamon_errors`. For
-type `2`, it runs `docker ps -a --format {{.Names}}|{{.State}}` and stores newly
-discovered names, including stopped containers. It also refreshes each container's state;
-rows no longer found are retained and marked `not_found` rather than deleted.
-Docker output is read through pipes; the C++ implementation does not
-interpolate names into a shell command or write intermediate log files.
-Malformed or oversized TCP requests receive an error response without stopping
-the listener. FastAPI returns the controller's result to the HTTP caller; C++
-does not make a second HTTP callback.
+Bei Typ `1` löst C++ den Containernamen aus SQLite auf, führt
+`docker logs --tail 10 <name>` mit separaten Prozessargumenten aus, wertet die
+letzten zehn Zeilen aus und speichert ausgewählte Fehler in
+`database_deamon_errors`. Bei Typ `2` ruft es
+`docker ps -a --format {{.Names}}|{{.State}}` auf und aktualisiert das Inventar;
+fehlende Container und zugehörige Fehlerdaten werden nur nach einem
+erfolgreichen Scan gelöscht. Docker-Ausgaben werden über Pipes gelesen; der
+C++-Code interpoliert Namen nicht in einen Shell-Befehl und legt keine
+temporären Logdateien an.
+Fehlerhafte oder zu große TCP-Anfragen erhalten eine Fehlerantwort, ohne den
+Listener zu beenden. FastAPI gibt das Ergebnis an den HTTP-Aufrufer zurück; C++
+führt keinen zweiten HTTP-Callback aus.
 
 The C++ checker and controller must use the same SQLite file. Set the absolute
 `LOGWATCH_DATABASE_PATH` environment variable in both processes to override the
@@ -91,14 +119,15 @@ environment variable when opening the database.
    directly from SQLite and does not trigger a Docker refresh.
 
 Each dashboard container card can trigger
-`POST /server_status/basic/request_type_1/{container_id}`. The controller sends one
-type-1 TCP request, reads the saved error lines as a single incident context,
-retrieves matching documents from ChromaDB, and submits that combined context
-once to the provider selected with `AI_PROVIDER`. Gemini and Ollama both return
-a validated severity score, label, summary, possible causes, suggested actions,
-and confidence. Empty RAG collections are valid; the prompt notes that no RAG
-documents were found. The 0–10 severity is an LLM assessment, not a
-statistically calibrated probability.
+`POST /server_status/basic/request_type_1/{container_id}`. When C++ finds
+matches, the controller reads the saved lines as one incident context and
+submits it to the bounded FIFO AI queue. The worker retrieves relevant context
+from ChromaDB and calls the provider selected with `AI_PROVIDER`. Gemini and
+Ollama both return a validated severity score, label, summary, possible causes,
+suggested actions, and confidence. Empty RAG collections are valid; the prompt
+notes that no RAG documents were found. The AI severity score (0–10) is an LLM
+assessment, not the C++ E-function score or a statistically calibrated
+probability. See [KI- und RAG-Pipeline](ai_rag_pipline.md).
 
 Start the container stack from the repository root with `bash start.sh ollama`
 or `bash start.sh gemini`. Ollama uses the `llama3.1` model by default; the

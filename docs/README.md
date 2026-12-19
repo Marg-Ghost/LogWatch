@@ -4,96 +4,42 @@
 
 # Project Overview
 
+Das Diagramm zeigt die implementierte Laufzeitarchitektur. Der Login, automatische
+Reparaturen und ein dritter Request-Typ gehören derzeit nicht dazu; der Status
+steht in [Funktionen und Umsetzungsstand](Fetures.md).
+
 ```mermaid
----
-config:
-  htmlLabels: false
----
 flowchart LR
- 
-subgraph Docker-Client
-    Server[server.py]
-    UI_Client[Web app]
-    DB[(Datbase)]
-    Logs[Log\n.txt]
-    UI_Client --> Server
-    DB --> UI_Client
-    
-    Server --> Logs
-    UI_Client --> Logs
-    DB --> Logs
-end
-
-subgraph Check-Client
-    txt1[get_container.sh]
-    txt2[get_logs.sh]
-    subgraph Evaluate
-        output[main.cpp]
-        Klasse1[ServerPort.h]
-        Klasse2[ErrorDetector.h]
-        Klasse4[Stack.h]
-        Klasse5[Item.h]
-        Klasse6[Database]
-        Klasse7[DockerSystem.h]
-        Klasse1 --> output
-        
-        subgraph Trie
-            KlasseA[Trie.h]
-            ErrorList["ErrorWord.txt"]
-            
-        end
-        Klasse2 --> KlasseA
-        KlasseA --> ErrorList
-        txt1 --> Klasse6 --> output
-        output --> txt2 
-        txt2 --> Klasse5
-        Klasse5 --> Klasse4
-        Klasse4 --> Klasse2
-        Klasse2 --> Klasse7
-        Klasse7 --> output
-    end  
-  end
-  
-subgraph Controller
-    server[server.py]
-    DockerDB[(AllDockerContainer\nid : Name : Type : Importance\nSQLite)]
-    sharedErrorDB[(Shared Intel Error\nid : Error\nSQLite)]
-    server --> DockerDB
-    server --> sharedErrorDB
-end
-  
- subgraph AI-Connect
-    ai[ai.py]
-    API[AWS-API]
-    RDB[(PastErrors\n->Error...to fix ...\nCromaDB)]
-    ai --> RDB
-    RDB --> ai
-    ai --> API
-   end
-   
- subgraph UI
-    web[Webpage: HTML/CSS/JS]
- end
- 
-
-
-server --> ai
-server --> Klasse1
-Klasse1 --> server 
-server --> UI
-txt1 --> Docker-Client
-txt2 --> Logs
-Klasse1 --> sharedErrorDB
-
+    Browser[Browser: HTML, CSS, JavaScript] -->|HTTP| API[FastAPI Controller]
+    API -->|GET: Daten lesen| DB[(SQLite: Container und Fehler)]
+    API -->|TCP 127.0.0.1:9876, Typ 1 oder 2| CPP[C++ Checker]
+    CPP -->|docker logs / docker ps -a| Docker[Docker Daemon]
+    CPP -->|Inventar und Fehler speichern| DB
+    API -->|Fehlerkontext| Queue[FIFO KI-Warteschlange]
+    Queue --> Worker[Ein KI-Worker]
+    Worker -->|Kontextsuche| Chroma[(Persistente ChromaDB)]
+    Worker -->|Prompt| Provider{AI_PROVIDER}
+    Provider --> Gemini[Gemini API]
+    Provider --> Ollama[Ollama im Compose-Netz]
+    API -->|Systemwerte via psutil| SysInfo[Systeminformationen]
+    SysInfo --> API
 ```
 
+## Dokumentation und Umsetzungsstand
 
+- [Abläufe und Flowcharts](Ablaeufe.md) — Abläufe im Ist-Zustand, einschließlich
+  der später ergänzten Importance-Einstellung und KI-Queue.
+- [Server- und C++-Abläufe](Server_to_Docker.md) — TCP-Schnittstelle,
+  Request-Typen und Docker-Inventar.
+- [Web-App](Web-app.md) — Seiten, UI-Aktionen und Zugriffsbeschränkungen;
+  Login bleibt geplant.
+- [KI- und RAG-Pipeline](ai_rag_pipline.md) — Kontextsuche, Anbieter und
+  Antwortformat.
+- [Funktionen und Umsetzungsstand](Fetures.md) — umgesetzt, eingeschränkt und
+  geplant.
 
-
-
-
-
-
+Die Ablaufdiagramme beschreiben den Code und die Konfiguration, nicht einen
+Live-Test der jeweiligen Server- oder KI-Installation.
 
 ## Lokaler Start und Aktionen
 
@@ -147,7 +93,7 @@ gewählten Startbefehl. Für ein anderes Ollama-Modell setze `OLLAMA_MODEL` in
 der Shell vor dem Start, zum Beispiel `OLLAMA_MODEL=llama3.2 bash start.sh ollama`.
 
 Eine KI-Auswertung wird erst angefordert, wenn bei einem Container auf **Check
-errors with AI** geklickt wird und der Fehlercheck Logzeilen findet. Die
+logs** geklickt wird und der Fehlercheck Logzeilen findet. Die
 Anfragen werden in einer FIFO-Warteschlange nacheinander bearbeitet. Gleiche
 Anfragen für denselben Container und denselben Fehlerkontext teilen sich eine
 Auswertung; höchstens zehn weitere Aufträge warten standardmäßig. Bei voller
@@ -162,7 +108,7 @@ enthält den ausgewählten Anbieter und die Fehlerursache. Der konfigurierte
 Gemini-Schlüssel und die Ollama-URL werden dort redigiert; im Browser bleibt die
 Fehlermeldung allgemein und enthält keine Zugangsdaten.
 
-Der Button führt zuerst den C++-Logcheck aus. Gemini wird nur aufgerufen, wenn
+Der Button führt zuerst den C++-Logcheck aus. Die KI wird nur aufgerufen, wenn
 der Checker in den letzten zehn Logzeilen mindestens ein bekanntes
 Fehler-Schlüsselwort findet. Andernfalls zeigt die Oberfläche ausdrücklich an,
 dass keine Schlüsselwörter gefunden und deshalb keine AI-Auswertung
@@ -183,7 +129,8 @@ ihre gespeicherten Fehlerdaten werden gelöscht. Schlägt der Docker-Scan fehl,
 bleibt der gespeicherte Bestand unverändert. `docker compose logs -f logwatch`
 zeigt die Prozessprotokolle;
 `docker compose down` entfernt die Container, lässt die Daten-Volumes aber
-bestehen. Das Ollama-Modell wird nur mit `docker compose down -v` gelöscht.
+bestehen. `docker compose down -v` löscht alle Compose-Volumes, darunter
+SQLite-Inventar/Fehlerdaten, ChromaDB und das Ollama-Modell.
 
 Der Compose-Service bindet `/var/run/docker.sock` ein und enthält die Docker-CLI,
 damit Checker und lokale Container-Neustarts den Host-Docker erreichen. Zugriff
